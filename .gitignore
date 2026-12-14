@@ -1,0 +1,5 @@
+# APK compilé (trop lourd pour git : à distribuer à part)
+*.apk
+
+# Réglages locaux de Claude
+.claude/
