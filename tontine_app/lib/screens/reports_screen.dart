@@ -3,6 +3,7 @@ import 'package:flutter/services.dart';
 import 'package:printing/printing.dart';
 
 import '../format.dart' as f;
+import '../models.dart';
 import '../report_pdf.dart';
 import '../store.dart';
 import '../tontine.dart';
@@ -94,12 +95,22 @@ class _ReportsScreenState extends State<ReportsScreen> {
             style: Theme.of(context).textTheme.titleSmall),
         const SizedBox(height: 8),
         StatRow(children: [
-          StatCard(label: 'Cotisations', value: m(r.cotisations), icon: Icons.payments),
-          StatCard(label: 'Total encaissé', value: m(r.encaisse), icon: Icons.summarize),
+          StatCard(label: 'Cotisations collectées', value: m(r.cotisations), icon: Icons.payments),
+          StatCard(label: 'Cagnottes remises', value: m(r.remises), icon: Icons.savings),
         ]),
         StatRow(children: [
           StatCard(label: 'Adhésions', value: m(r.adhesions), icon: Icons.badge),
           StatCard(label: 'Pénalités', value: m(r.penalites), icon: Icons.gavel),
+        ]),
+        StatRow(children: [
+          StatCard(
+              label: 'Caisse administrateur',
+              value: m(r.caisseAdmin),
+              icon: Icons.account_balance_wallet),
+          StatCard(
+              label: 'Cagnotte à remettre',
+              value: m(r.cagnotteEnAttente),
+              icon: Icons.hourglass_top),
         ]),
         StatRow(children: [
           StatCard(
@@ -108,16 +119,9 @@ class _ReportsScreenState extends State<ReportsScreen> {
               icon: Icons.schedule,
               color: r.lateCount > 0 ? Colors.red.shade700 : null),
           StatCard(
-              label: "Retraits d'épargne",
-              value: m(r.retraits),
-              icon: Icons.outbox),
-        ]),
-        StatRow(children: [
-          StatCard(label: 'Épargne totale', value: m(r.totalEpargne), icon: Icons.savings),
-          StatCard(
-              label: 'Solde de la tontine',
-              value: m(r.soldeCaisse),
-              icon: Icons.account_balance),
+              label: 'Cotisations attendues',
+              value: m(r.expectedCotisations),
+              icon: Icons.flag),
         ]),
         const SizedBox(height: 8),
         Row(children: [
@@ -156,12 +160,12 @@ class _ReportsScreenState extends State<ReportsScreen> {
         for (final row in r.rows)
           Card(
             child: ListTile(
-              title: Text(row.member.name),
+              title: Text('${row.member.name}${row.hasTaken ? '  ✓ a ramassé' : ''}'),
               subtitle: Text(
-                'Cotisé : ${m(row.cotisations)}'
-                '${row.lateWeeks > 0 ? ' · ${row.lateWeeks} retard(s)' : ''}'
-                '${row.penaltiesIncurred > 0 ? ' · pénalités ${m(row.penaltiesIncurred)}' : ''}\n'
-                'Épargne : ${m(row.epargne)}',
+                '${partsLabel(row.parts)} · cotisé ${m(row.cotisations)}'
+                '${row.received > 0 ? ' · reçu ${m(row.received)}' : ''}'
+                '${row.lateWeeks > 0 ? '\n${row.lateWeeks} retard(s)' : ''}'
+                '${row.penaltiesIncurred > 0 ? ' · pénalités ${m(row.penaltiesIncurred)}' : ''}',
               ),
               trailing: row.resteDu > 0
                   ? Text('Doit\n${m(row.resteDu)}',

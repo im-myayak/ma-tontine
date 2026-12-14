@@ -24,6 +24,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
   late final TextEditingController _membership;
   late final TextEditingController _penalty;
   late final TextEditingController _delay;
+  late final TextEditingController _payoutDelay;
   late final TextEditingController _currency;
   late Frequency _frequency;
   late int _weekday;
@@ -41,9 +42,6 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final store = StoreScope.of(context);
     final editing = !widget.creating && store.hasCurrent;
     final s = editing ? store.t.settings : TontineSettings.defaults();
-    final rule = editing
-        ? store.t.ruleFor(store.amountsEffectiveWeek)
-        : s.amountRules.first;
     _name = TextEditingController(
         text: editing
             ? s.name
@@ -51,10 +49,11 @@ class _SettingsScreenState extends State<SettingsScreen> {
     _code = TextEditingController(
         text: editing ? s.code : store.generateCode());
     _maxMembers = TextEditingController(text: '${s.maxMembers}');
-    _amount = TextEditingController(text: '${rule.weeklyAmount}');
+    _amount = TextEditingController(text: '${s.amount}');
     _membership = TextEditingController(text: '${s.membershipFee}');
-    _penalty = TextEditingController(text: '${rule.penaltyAmount}');
+    _penalty = TextEditingController(text: '${s.penaltyAmount}');
     _delay = TextEditingController(text: '${s.penaltyDelayHours}');
+    _payoutDelay = TextEditingController(text: '${s.payoutDelayDays}');
     _currency = TextEditingController(text: s.currency);
     _frequency = s.frequency;
     _weekday = s.dueWeekday;
@@ -73,6 +72,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
       _membership,
       _penalty,
       _delay,
+      _payoutDelay,
       _currency,
     ]) {
       c.dispose();
@@ -87,20 +87,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
         code: _code.text,
         frequency: _frequency,
         maxMembers: _int(_maxMembers),
+        amount: _int(_amount),
         membershipFee: _int(_membership),
+        penaltyAmount: _int(_penalty),
         penaltyDelayHours: _int(_delay),
+        payoutDelayDays: _int(_payoutDelay),
         dueWeekday: _weekday,
         dueDayOfMonth: _dayOfMonth,
         dueHour: _hour,
         startDate: _start,
         currency: _currency.text.trim().isEmpty ? 'GNF' : _currency.text.trim(),
-        amountRules: [
-          AmountRule(
-            fromWeek: 0,
-            weeklyAmount: _int(_amount),
-            penaltyAmount: _int(_penalty),
-          ),
-        ],
       );
 
   Future<void> _save() async {
@@ -113,18 +109,14 @@ class _SettingsScreenState extends State<SettingsScreen> {
       Navigator.of(context).popUntil((r) => r.isFirst);
       return;
     }
-    final active = store.t.activeMembers(store.now()).length;
+    final active = store.t.activeMembers.length;
     if (_int(_maxMembers) < active) {
       setState(() => _saving = false);
       showMessage(context,
           'Il y a déjà $active membres actifs : le maximum ne peut pas être plus petit.');
       return;
     }
-    await store.updateSettings(
-      _draft(),
-      amount: _int(_amount),
-      penaltyAmount: _int(_penalty),
-    );
+    await store.updateSettings(_draft());
     if (!mounted) return;
     showMessage(context, 'Paramètres enregistrés');
     Navigator.pop(context);
@@ -172,7 +164,7 @@ class _SettingsScreenState extends State<SettingsScreen> {
     final creating = widget.creating || !store.hasCurrent;
     final canCalendar = creating || store.canChangeCalendar;
     final cur = _currency.text.isEmpty ? 'GNF' : _currency.text;
-    final effective = creating ? 0 : store.amountsEffectiveWeek;
+    final started = !creating && store.cycleStarted;
     final exceptId = creating ? null : store.t.id;
 
     return Scaffold(
@@ -324,16 +316,16 @@ class _SettingsScreenState extends State<SettingsScreen> {
             const SectionTitle('Montants'),
             AmountField(
               controller: _amount,
-              label: 'Cotisation ${_frequency.per}',
+              label: 'Montant d\'une main (${_frequency.per})',
               suffix: cur,
-              helper: effective > 0
-                  ? 'Un changement s\'applique à partir de la période ${effective + 1}'
-                  : null,
+              helper: started
+                  ? 'Le cycle a commencé : un changement s\'appliquera au prochain cycle'
+                  : 'Une demi-main paie la moitié, 2 mains paient le double',
             ),
             const SizedBox(height: 12),
             AmountField(
               controller: _membership,
-              label: "Frais d'adhésion (payés une fois)",
+              label: "Frais d'adhésion / d'organisation (pour l'administrateur)",
               suffix: cur,
               allowZero: true,
               helper: creating ? null : 'S\'applique aux nouveaux membres',
@@ -341,9 +333,10 @@ class _SettingsScreenState extends State<SettingsScreen> {
             const SizedBox(height: 12),
             AmountField(
               controller: _penalty,
-              label: 'Pénalité de retard',
+              label: 'Pénalité de retard (pour l\'administrateur)',
               suffix: cur,
               allowZero: true,
+              helper: started ? 'S\'appliquera au prochain cycle' : null,
             ),
             const SizedBox(height: 12),
             TextFormField(
@@ -358,6 +351,20 @@ class _SettingsScreenState extends State<SettingsScreen> {
               validator: (v) => int.tryParse(v ?? '') == null
                   ? 'Nombre d\'heures obligatoire'
                   : null,
+            ),
+            const SizedBox(height: 12),
+            TextFormField(
+              controller: _payoutDelay,
+              keyboardType: TextInputType.number,
+              inputFormatters: [FilteringTextInputFormatter.digitsOnly],
+              decoration: const InputDecoration(
+                labelText: 'Délai entre collecte et remise',
+                suffixText: 'jours',
+                helperText: 'La cagnotte est remise ce nombre de jours après la collecte',
+                border: OutlineInputBorder(),
+              ),
+              validator: (v) =>
+                  int.tryParse(v ?? '') == null ? 'Nombre de jours obligatoire' : null,
             ),
             const SizedBox(height: 12),
             TextFormField(

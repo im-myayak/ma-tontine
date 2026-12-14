@@ -3,8 +3,24 @@ import 'package:flutter/material.dart';
 import '../format.dart' as f;
 import '../models.dart';
 import '../store.dart';
+import '../theme.dart';
 import '../widgets.dart';
 import 'payment_screen.dart';
+
+/// Situation d'un membre dans le cycle en cours, en une ligne.
+String memberStatusLine(TontineStore store, Member m) {
+  final t = store.t;
+  final c = t.cycle;
+  if (!m.active) return 'Retiré · ne participera pas au prochain cycle';
+  if (store.isWaiting(m)) return 'En attente · participera au prochain cycle';
+  final parts = partsLabel(c.parts[m.id] ?? m.parts);
+  final upcoming = t.upcomingWeeksOf(m, c);
+  if (upcoming.isEmpty) return '$parts · a ramassé ✓';
+  final w = upcoming.first;
+  final taken = t.hasTaken(m, c) ? 'a ramassé · ' : '';
+  return '$parts · ${taken}ramasse au ${t.periodName(w).toLowerCase()} '
+      '(${f.date(t.payoutDate(w))})';
+}
 
 class MembersScreen extends StatelessWidget {
   const MembersScreen({super.key});
@@ -15,55 +31,52 @@ class MembersScreen extends StatelessWidget {
     final t = store.t;
     final now = store.now();
     final cur = t.settings.currency;
-    final members = [...t.members]
-      ..sort((a, b) {
-        final aa = t.isActive(a, now) ? 0 : 1;
-        final bb = t.isActive(b, now) ? 0 : 1;
-        if (aa != bb) return aa - bb;
-        return a.name.toLowerCase().compareTo(b.name.toLowerCase());
-      });
+    // Ordre d'inscription (c'est aussi l'ordre de passage par défaut).
+    final members = [
+      ...t.members.where((m) => m.active),
+      ...t.members.where((m) => !m.active),
+    ];
 
     if (members.isEmpty) {
       return const Center(
         child: Padding(
           padding: EdgeInsets.all(32),
           child: Text(
-            'Aucun membre pour l\'instant.\nAppuyez sur « Ajouter » pour inscrire les membres.',
+            'Aucun membre pour l\'instant.\nAppuyez sur « Ajouter » : l\'ordre '
+            'd\'inscription donne l\'ordre de passage.',
             textAlign: TextAlign.center,
           ),
         ),
       );
     }
 
-    final active = t.activeMembers(now).length;
     return ListView(
       padding: const EdgeInsets.only(bottom: 88),
       children: [
         Padding(
           padding: const EdgeInsets.fromLTRB(16, 12, 16, 4),
-          child: Text('$active / ${t.settings.maxMembers} membres actifs',
+          child: Text(
+              '${t.activeMembers.length} / ${t.settings.maxMembers} membres actifs',
               style: Theme.of(context).textTheme.labelLarge),
         ),
-        for (final m in members)
+        for (final (i, m) in members.indexed)
           Builder(builder: (context) {
             final s = t.summary(m, now);
-            final isActive = t.isActive(m, now);
+            final grey = !m.active || store.isWaiting(m);
             return ListTile(
               leading: CircleAvatar(
-                child: Text(m.name.isEmpty ? '?' : m.name[0].toUpperCase()),
+                backgroundColor: grey ? Colors.grey.shade200 : AppColors.greenLight,
+                child: Text('${i + 1}'),
               ),
               title: Text(m.name,
-                  style: TextStyle(color: isActive ? null : Colors.grey)),
-              subtitle: Text(isActive
-                  ? 'Épargne : ${f.money(s.epargne, cur)}'
-                  : 'Retiré — épargne : ${f.money(s.epargne, cur)}'),
+                  style: TextStyle(color: grey ? Colors.grey : null)),
+              subtitle: Text(memberStatusLine(store, m)),
               trailing: s.totalDue > 0
                   ? Text('Doit\n${f.money(s.totalDue, cur)}',
                       textAlign: TextAlign.right,
-                      style: TextStyle(
-                          color: Colors.red.shade700,
-                          fontWeight: FontWeight.w600))
-                  : Icon(Icons.check_circle, color: Colors.green.shade600),
+                      style: const TextStyle(
+                          color: AppColors.red, fontWeight: FontWeight.w600))
+                  : const Icon(Icons.check_circle, color: AppColors.green),
               onTap: () => Navigator.push(
                 context,
                 MaterialPageRoute(builder: (_) => MemberDetailScreen(member: m)),
@@ -94,16 +107,7 @@ class _MemberFormScreenState extends State<MemberFormScreen> {
   late final _name = TextEditingController(text: widget.member?.name);
   late final _phone = TextEditingController(text: widget.member?.phone);
   late final _note = TextEditingController(text: widget.member?.note);
-  int? _joinWeek;
-
-  @override
-  void didChangeDependencies() {
-    super.didChangeDependencies();
-    if (_joinWeek != null) return;
-    final store = StoreScope.of(context);
-    final cw = store.t.currentWeek(store.now());
-    _joinWeek = widget.member?.joinWeek ?? (cw < 0 ? 0 : cw);
-  }
+  late double _parts = widget.member?.parts ?? 1;
 
   @override
   void dispose() {
@@ -124,19 +128,23 @@ class _MemberFormScreenState extends State<MemberFormScreen> {
             'Augmentez-le dans les Paramètres.');
         return;
       }
-      await store.addMember(
+      final waiting = await store.addMember(
         name: _name.text.trim(),
         phone: _phone.text.trim(),
         note: _note.text.trim(),
-        joinWeek: _joinWeek,
+        parts: _parts,
       );
+      if (mounted && waiting) {
+        showMessage(context,
+            'Le cycle a déjà commencé : ${_name.text.trim()} participera au prochain cycle.');
+      }
     } else {
       await store.updateMember(
         m,
         name: _name.text.trim(),
         phone: _phone.text.trim(),
         note: _note.text.trim(),
-        joinWeek: _joinWeek!,
+        parts: _parts,
       );
     }
     if (mounted) Navigator.pop(context);
@@ -146,8 +154,8 @@ class _MemberFormScreenState extends State<MemberFormScreen> {
   Widget build(BuildContext context) {
     final store = StoreScope.of(context);
     final t = store.t;
-    final cw = t.currentWeek(store.now());
-    final maxWeek = (cw < 0 ? 0 : cw) + 8;
+    final cur = t.settings.currency;
+    final started = store.cycleStarted;
     return Scaffold(
       appBar: AppBar(
           title: Text(widget.member == null ? 'Nouveau membre' : 'Modifier')),
@@ -172,23 +180,28 @@ class _MemberFormScreenState extends State<MemberFormScreen> {
                   labelText: 'Téléphone (Orange Money)',
                   border: OutlineInputBorder()),
             ),
-            const SizedBox(height: 12),
-            DropdownButtonFormField<int>(
-              initialValue: _joinWeek!.clamp(0, maxWeek),
-              decoration: const InputDecoration(
-                labelText: 'Cotise à partir de',
-                border: OutlineInputBorder(),
-              ),
-              items: [
-                for (var w = 0; w <= maxWeek; w++)
-                  DropdownMenuItem(
-                    value: w,
-                    child: Text('${t.periodName(w)} — ${f.date(t.dueDate(w))}'),
-                  ),
+            const SectionTitle('Nombre de mains'),
+            SegmentedButton<double>(
+              segments: [
+                for (final p in allowedParts)
+                  ButtonSegment(value: p, label: Text(partsLabel(p))),
               ],
-              onChanged: (w) => setState(() => _joinWeek = w),
+              selected: {_parts},
+              showSelectedIcon: false,
+              onSelectionChanged: (s) => setState(() => _parts = s.first),
             ),
-            const SizedBox(height: 12),
+            Padding(
+              padding: const EdgeInsets.fromLTRB(4, 8, 4, 0),
+              child: Text(
+                'Cotise ${f.money((t.settings.amount * _parts).round(), cur)} à chaque collecte. '
+                '${_parts < 1 ? 'Une demi-main partage un tour avec une autre demi-main. ' : ''}'
+                '${_parts == 1.5 ? 'Ramasse un tour seul, puis un demi-tour avec un associé. ' : ''}'
+                '${_parts == 2 ? 'Ramasse deux fois : la 2e fois après les premiers tours de tous. ' : ''}'
+                '${started && widget.member != null ? '\nLe cycle a commencé : un changement de mains s\'appliquera au prochain cycle.' : ''}',
+                style: const TextStyle(fontSize: 12, color: AppColors.textMuted),
+              ),
+            ),
+            const SizedBox(height: 16),
             TextFormField(
               controller: _note,
               maxLines: 2,
@@ -217,107 +230,119 @@ class MemberDetailScreen extends StatelessWidget {
   Widget build(BuildContext context) {
     final store = StoreScope.of(context);
     final t = store.t;
-    // Le membre a pu être supprimé.
     if (t.memberById(member.id) == null) {
       return Scaffold(appBar: AppBar(), body: const SizedBox());
     }
     final now = store.now();
     final cur = t.settings.currency;
     final s = t.summary(member, now);
-    final isActive = t.isActive(member, now);
     final cw = t.currentWeek(now);
-    final history = t.paymentsOf(member.id).toList()
+    final c = t.cycle;
+    final history = t.payments.where((p) => p.memberId == member.id).toList()
       ..sort((a, b) => b.date.compareTo(a.date));
-    final lateWeeks = [
-      for (var w = member.joinWeek; w <= cw; w++)
-        if (t.isLate(member, w, now)) w,
+    final lateWeeks = <int>[
+      for (final cy in t.cycles)
+        for (var w = cy.startWeek; w < cy.endWeek && w <= cw; w++)
+          if (t.isLate(member, w, now)) w,
     ].reversed.toList();
+    final mySlots = [
+      for (var i = 0; i < c.slots.length; i++)
+        for (final sh in c.slots[i].shares)
+          if (sh.memberId == member.id) (c.startWeek + i, c.slots[i], sh),
+    ];
+    final readOnly = t.closed;
 
     return Scaffold(
       appBar: AppBar(
         title: Text(member.name),
-        actions: [
-          IconButton(
-            tooltip: 'Modifier',
-            icon: const Icon(Icons.edit),
-            onPressed: () => openMemberForm(context, member),
-          ),
-          PopupMenuButton<String>(
-            onSelected: (v) async {
-              if (v == 'remove') {
-                final ok = await confirm(
-                  context,
-                  'Retirer ${member.name} ?',
-                  'Il ne cotisera plus à partir de la période en cours. '
-                      'Son historique et son épargne sont conservés.',
-                  ok: 'Retirer',
-                );
-                if (ok) await store.removeMember(member);
-              } else if (v == 'reactivate') {
-                await store.reactivateMember(member);
-              }
-            },
-            itemBuilder: (_) => [
-              if (isActive)
-                const PopupMenuItem(
-                    value: 'remove', child: Text('Retirer de la tontine'))
-              else
-                const PopupMenuItem(
-                    value: 'reactivate', child: Text('Réintégrer')),
-            ],
-          ),
-        ],
+        actions: readOnly
+            ? null
+            : [
+                IconButton(
+                  tooltip: 'Modifier',
+                  icon: const Icon(Icons.edit),
+                  onPressed: () => openMemberForm(context, member),
+                ),
+                PopupMenuButton<String>(
+                  onSelected: (v) async {
+                    if (v == 'remove') {
+                      final inCycle =
+                          store.cycleStarted && store.isInCurrentCycle(member);
+                      final ok = await confirm(
+                        context,
+                        'Retirer ${member.name} ?',
+                        inCycle
+                            ? 'Le cycle a commencé : il doit le terminer '
+                                '(cotisations et tours). Il ne participera pas '
+                                'au prochain cycle.'
+                            : 'Il ne participera plus à la tontine. '
+                                'Son historique est conservé.',
+                        ok: 'Retirer',
+                      );
+                      if (ok) await store.removeMember(member);
+                    } else if (v == 'reactivate') {
+                      await store.reactivateMember(member);
+                    }
+                  },
+                  itemBuilder: (_) => [
+                    if (member.active)
+                      const PopupMenuItem(
+                          value: 'remove', child: Text('Retirer de la tontine'))
+                    else
+                      const PopupMenuItem(
+                          value: 'reactivate', child: Text('Réintégrer')),
+                  ],
+                ),
+              ],
       ),
-      floatingActionButton: FloatingActionButton.extended(
-        onPressed: () => openPayment(context, member: member),
-        icon: const Icon(Icons.add),
-        label: const Text('Paiement'),
-      ),
+      floatingActionButton: readOnly
+          ? null
+          : FloatingActionButton.extended(
+              onPressed: () => openPayment(context, member: member),
+              icon: const Icon(Icons.add),
+              label: const Text('Paiement'),
+            ),
       body: ListView(
         padding: const EdgeInsets.fromLTRB(12, 12, 12, 88),
         children: [
-          if (member.phone.isNotEmpty)
-            ListTile(
-              leading: const Icon(Icons.phone),
-              title: Text(member.phone),
-              subtitle: member.note.isEmpty ? null : Text(member.note),
+          Card(
+            child: ListTile(
+              leading: const Icon(Icons.info_outline),
+              title: Text(memberStatusLine(store, member)),
+              subtitle: member.phone.isEmpty && member.note.isEmpty
+                  ? null
+                  : Text([member.phone, member.note]
+                      .where((x) => x.isNotEmpty)
+                      .join(' · ')),
             ),
-          if (!isActive)
-            const Card(
-              child: ListTile(
-                leading: Icon(Icons.info_outline),
-                title: Text('Membre retiré : il ne cotise plus.'),
-              ),
-            ),
+          ),
           StatRow(children: [
             StatCard(
-                label: 'Épargne',
-                value: f.money(s.epargne, cur),
+                label: 'Total versé',
+                value: f.money(s.cotisationsPaid, cur),
+                icon: Icons.payments),
+            StatCard(
+                label: 'Total reçu',
+                value: f.money(s.received, cur),
                 icon: Icons.savings),
+          ]),
+          StatRow(children: [
             StatCard(
               label: 'Reste à payer',
               value: f.money(s.totalDue, cur),
               icon: Icons.warning_amber,
-              color: s.totalDue > 0 ? Colors.red.shade700 : null,
+              color: s.totalDue > 0 ? AppColors.red : null,
             ),
-          ]),
-          StatRow(children: [
             StatCard(
               label: 'Adhésion',
               value: s.adhesionDue == 0
                   ? 'Payée'
                   : 'Doit ${f.money(s.adhesionDue, cur)}',
               icon: Icons.badge,
-              color: s.adhesionDue > 0 ? Colors.red.shade700 : Colors.green.shade700,
-            ),
-            StatCard(
-              label: 'Pénalités dues',
-              value: f.money(s.penaltyDue, cur),
-              icon: Icons.gavel,
-              color: s.penaltyDue > 0 ? Colors.red.shade700 : null,
+              color: s.adhesionDue > 0 ? AppColors.red : AppColors.green,
             ),
           ]),
-          if (s.adhesionDue > 0)
+          if (s.adhesionDue > 0 && !readOnly)
             Padding(
               padding: const EdgeInsets.only(top: 8),
               child: OutlinedButton.icon(
@@ -327,6 +352,28 @@ class MemberDetailScreen extends StatelessWidget {
                 label: const Text('Encaisser l\'adhésion'),
               ),
             ),
+          if (mySlots.isNotEmpty) ...[
+            SectionTitle('Ses tours · cycle ${c.number}'),
+            for (final (w, slot, sh) in mySlots)
+              Builder(builder: (context) {
+                final done = t.remiseOf(slot, sh);
+                return Card(
+                  color: done != null ? const Color(0xFFF0F2F1) : null,
+                  child: ListTile(
+                    leading: Icon(
+                      done != null ? Icons.check_circle : Icons.schedule,
+                      color: done != null ? AppColors.green : AppColors.textMuted,
+                    ),
+                    title: Text(
+                        '${t.periodName(w)}${sh.fraction < 1 ? ' (½ main)' : ''}'),
+                    subtitle: Text(done != null
+                        ? 'Reçu ${f.money(done.amount, cur)} le ${f.date(done.date)}'
+                        : 'Remise prévue le ${f.date(t.payoutDate(w))} · '
+                            '${f.money(t.shareAmount(c, sh), cur)}'),
+                  ),
+                );
+              }),
+          ],
           if (lateWeeks.isNotEmpty) ...[
             const SectionTitle('Retards et pénalités'),
             for (final w in lateWeeks)
@@ -336,19 +383,22 @@ class MemberDetailScreen extends StatelessWidget {
                   subtitle: Text(t.isWaived(member, w)
                       ? 'Pénalité annulée'
                       : 'Pénalité : ${f.money(t.penaltyAmount(w), cur)}'),
-                  trailing: TextButton(
-                    onPressed: () => store.setPenaltyWaived(
-                        member, w, !t.isWaived(member, w)),
-                    child: Text(t.isWaived(member, w) ? 'Rétablir' : 'Annuler'),
-                  ),
+                  trailing: readOnly
+                      ? null
+                      : TextButton(
+                          onPressed: () => store.setPenaltyWaived(
+                              member, w, !t.isWaived(member, w)),
+                          child: Text(
+                              t.isWaived(member, w) ? 'Rétablir' : 'Annuler'),
+                        ),
                 ),
               ),
-            if (s.penaltyDue > 0)
+            if (s.penaltyDue > 0 && !readOnly)
               OutlinedButton.icon(
                 onPressed: () => openPayment(context,
                     member: member, kind: PaymentKind.penalite),
                 icon: const Icon(Icons.gavel),
-                label: const Text('Encaisser les pénalités'),
+                label: Text('Encaisser les pénalités (${f.money(s.penaltyDue, cur)})'),
               ),
           ],
           const SectionTitle('Historique'),
@@ -368,27 +418,29 @@ class MemberDetailScreen extends StatelessWidget {
                   if (p.reference.isNotEmpty) 'Réf. ${p.reference}',
                 ].join(' · ')),
                 trailing: Text(
-                  '${p.kind == PaymentKind.retrait ? '-' : '+'}${f.money(p.amount, cur)}',
+                  '${p.kind == PaymentKind.remise ? '-' : '+'}${f.money(p.amount, cur)}',
                   style: TextStyle(
                     fontWeight: FontWeight.w600,
-                    color: p.kind == PaymentKind.retrait
-                        ? Colors.red.shade700
-                        : Colors.green.shade700,
+                    color: p.kind == PaymentKind.remise
+                        ? const Color(0xFF8A6A00)
+                        : AppColors.green,
                   ),
                 ),
-                onLongPress: () async {
-                  final ok = await confirm(
-                    context,
-                    'Supprimer ce paiement ?',
-                    '${p.kind.label} de ${f.money(p.amount, cur)} du ${f.dateTime(p.date)}. '
-                        'Utilisez ceci uniquement pour corriger une erreur de saisie.',
-                    ok: 'Supprimer',
-                  );
-                  if (ok) await store.deletePayment(p);
-                },
+                onLongPress: readOnly
+                    ? null
+                    : () async {
+                        final ok = await confirm(
+                          context,
+                          'Supprimer ce paiement ?',
+                          '${p.kind.label} de ${f.money(p.amount, cur)} du ${f.dateTime(p.date)}. '
+                              'Utilisez ceci uniquement pour corriger une erreur de saisie.',
+                          ok: 'Supprimer',
+                        );
+                        if (ok) await store.deletePayment(p);
+                      },
               ),
             ),
-          if (history.isNotEmpty)
+          if (history.isNotEmpty && !readOnly)
             const Padding(
               padding: EdgeInsets.all(8),
               child: Text(

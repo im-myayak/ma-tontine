@@ -66,10 +66,11 @@ class _PaymentScreenState extends State<PaymentScreen> {
   List<int> _weeks(TontineStore store) {
     final t = store.t;
     final cw = t.currentWeek(store.now());
-    final last = (cw < 0 ? 0 : cw) + 4; // on peut payer jusqu'à 4 périodes d'avance
+    final last = (cw < 0 ? 0 : cw) + 4; // on peut payer jusqu'à 4 tours d'avance
     return [
-      for (var w = widget.member.joinWeek; w <= last; w++)
-        if (t.owes(widget.member, w)) w,
+      for (final c in t.cycles)
+        for (var w = c.startWeek; w < c.endWeek && w <= last; w++)
+          if (t.owes(widget.member, w)) w,
     ];
   }
 
@@ -90,7 +91,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
         _week == null ? 0 : t.remainingFor(widget.member, _week!),
       PaymentKind.adhesion => s.adhesionDue,
       PaymentKind.penalite => s.penaltyDue,
-      PaymentKind.retrait => 0,
+      _ => 0,
     };
     _amount.text = v > 0 ? '$v' : '';
   }
@@ -117,14 +118,6 @@ class _PaymentScreenState extends State<PaymentScreen> {
     if (!_form.currentState!.validate()) return;
     final store = StoreScope.of(context);
     final amount = int.parse(_amount.text);
-    if (_kind == PaymentKind.retrait) {
-      final epargne = store.t.summary(widget.member, store.now()).epargne;
-      if (amount > epargne) {
-        showMessage(context,
-            'Retrait impossible : épargne disponible ${f.money(epargne, store.t.settings.currency)}');
-        return;
-      }
-    }
     setState(() => _saving = true);
     await store.addPayment(
       member: widget.member,
@@ -160,7 +153,11 @@ class _PaymentScreenState extends State<PaymentScreen> {
               decoration: const InputDecoration(
                   labelText: 'Type d\'opération', border: OutlineInputBorder()),
               items: [
-                for (final k in PaymentKind.values)
+                for (final k in const [
+                  PaymentKind.cotisation,
+                  PaymentKind.adhesion,
+                  PaymentKind.penalite,
+                ])
                   DropdownMenuItem(value: k, child: Text(k.label)),
               ],
               onChanged: (k) => setState(() {
@@ -182,7 +179,7 @@ class _PaymentScreenState extends State<PaymentScreen> {
                       DropdownMenuItem(
                         value: w,
                         child: Text(
-                            '${t.periodName(w)} — ${f.date(t.dueDate(w))}'
+                            '${t.periodName(w)} (cycle ${t.cycleOf(w)!.number}) — ${f.date(t.dueDate(w))}'
                             '${t.remainingFor(widget.member, w) == 0 ? ' (payée)' : ''}'),
                       ),
                   ],
@@ -195,20 +192,18 @@ class _PaymentScreenState extends State<PaymentScreen> {
             ],
             AmountField(
               controller: _amount,
-              label: _kind == PaymentKind.retrait
-                  ? 'Montant retiré'
-                  : 'Montant reçu',
+              label: 'Montant reçu',
               suffix: cur,
               helper: switch (_kind) {
                 PaymentKind.adhesion =>
                   'Reste à payer : ${f.money(summary.adhesionDue, cur)}',
                 PaymentKind.penalite =>
                   'Pénalités dues : ${f.money(summary.penaltyDue, cur)}',
-                PaymentKind.retrait =>
-                  'Épargne disponible : ${f.money(summary.epargne, cur)}',
                 PaymentKind.cotisation => _week == null
                     ? null
-                    : 'Cotisation : ${f.money(t.weeklyAmount(_week!), cur)}',
+                    : 'Cotisation (${partsLabel(t.partsOf(widget.member, _week!))}) : '
+                        '${f.money(t.dueFor(widget.member, _week!), cur)}',
+                _ => null,
               },
             ),
             const SizedBox(height: 12),
@@ -235,7 +230,6 @@ class _PaymentScreenState extends State<PaymentScreen> {
                 border: const OutlineInputBorder(),
               ),
               validator: (v) => _method == 'Orange Money' &&
-                      _kind != PaymentKind.retrait &&
                       (v == null || v.trim().isEmpty)
                   ? 'Référence obligatoire pour Orange Money'
                   : null,

@@ -4,38 +4,46 @@ import 'package:flutter_test/flutter_test.dart';
 import 'package:tontine/models.dart';
 import 'package:tontine/tontine.dart';
 
-/// Tontine de test : début lundi 7 décembre 2026, échéance le lundi à 18h,
-/// 50 000 GNF par semaine, pénalité 10 000 GNF après 48 h, adhésion 20 000.
+/// Tontine de test : début lundi 7 décembre 2026, collecte le lundi à 18h,
+/// 50 000 GNF par main, pénalité 10 000 GNF après 48 h, remise 2 jours après.
 Tontine makeTontine() => Tontine(
       settings: TontineSettings(
         name: 'Test',
         maxMembers: 20,
+        amount: 50000,
         membershipFee: 20000,
+        penaltyAmount: 10000,
         penaltyDelayHours: 48,
+        payoutDelayDays: 2,
         dueWeekday: DateTime.monday,
         dueHour: 18,
         startDate: DateTime(2026, 12, 7),
         currency: 'GNF',
-        amountRules: const [
-          AmountRule(fromWeek: 0, weeklyAmount: 50000, penaltyAmount: 10000),
-        ],
       ),
     );
 
-Member addMember(Tontine t, String id, {int joinWeek = 0}) {
+Member addMember(Tontine t, String id, [double parts = 1]) {
   final m = Member(
-      id: id, name: id, phone: '', joinWeek: joinWeek, membershipFee: 20000);
+      id: id, name: id, phone: '', parts: parts, membershipFee: 20000);
   t.members.add(m);
   return m;
 }
 
 int _n = 0;
-void pay(Tontine t, Member m, PaymentKind kind, int amount, DateTime date,
-        {int? week}) =>
+String gen() => 's${_n++}';
+
+/// Crée le premier cycle à partir des membres inscrits.
+Cycle startCycle(Tontine t) {
+  final c = t.newCycle(number: 1, startWeek: 0, idGen: gen);
+  t.cycles.add(c);
+  return c;
+}
+
+void pay(Tontine t, Member m, int amount, DateTime date, int week) =>
     t.payments.add(Payment(
-      id: '${_n++}',
+      id: gen(),
       memberId: m.id,
-      kind: kind,
+      kind: PaymentKind.cotisation,
       week: week,
       amount: amount,
       method: 'Orange Money',
@@ -43,181 +51,212 @@ void pay(Tontine t, Member m, PaymentKind kind, int amount, DateTime date,
       date: date,
     ));
 
+void remise(Tontine t, Slot s, SlotShare sh, DateTime date) {
+  final c = t.cycleOfSlot(s.id)!;
+  t.payments.add(Payment(
+    id: gen(),
+    memberId: sh.memberId,
+    kind: PaymentKind.remise,
+    slotId: s.id,
+    amount: t.shareAmount(c, sh),
+    method: 'Orange Money',
+    date: date,
+  ));
+}
+
+List<String> order(Tontine t, Cycle c) => c.slots.map(t.slotLabel).toList();
+
 void main() {
-  test('calendrier : échéances hebdomadaires et semaine en cours', () {
+  test('calendrier : collecte et remise 2 jours après', () {
     final t = makeTontine();
     expect(t.dueDate(0), DateTime(2026, 12, 7, 18));
+    expect(t.payoutDate(0), DateTime(2026, 12, 9, 18));
     expect(t.dueDate(1), DateTime(2026, 12, 14, 18));
-    expect(t.deadline(0), DateTime(2026, 12, 9, 18));
     expect(t.currentWeek(DateTime(2026, 12, 1)), -1);
-    expect(t.currentWeek(DateTime(2026, 12, 7, 10)), 0);
     expect(t.currentWeek(DateTime(2026, 12, 7, 19)), 1);
-    expect(t.currentWeek(DateTime(2026, 12, 14, 18)), 1);
-    expect(t.currentWeek(DateTime(2026, 12, 15)), 2);
   });
 
-  test('première échéance repoussée au bon jour de la semaine', () {
-    final t = makeTontine()..settings.startDate = DateTime(2026, 12, 9); // mercredi
-    expect(t.firstDue, DateTime(2026, 12, 14, 18)); // lundi suivant
+  test('fréquences journalière, mensuelle, trimestrielle', () {
+    final d = makeTontine()..settings.frequency = Frequency.journalier;
+    expect(d.dueDate(3), DateTime(2026, 12, 10, 18));
+    expect(d.currentWeek(DateTime(2027, 12, 7, 12)), 365);
+    final m = makeTontine()
+      ..settings.frequency = Frequency.mensuel
+      ..settings.dueDayOfMonth = 5;
+    expect(m.firstDue, DateTime(2027, 1, 5, 18));
+    expect(m.dueDate(11), DateTime(2027, 12, 5, 18));
+    final q = makeTontine()
+      ..settings.frequency = Frequency.trimestriel
+      ..settings.dueDayOfMonth = 10;
+    expect(q.dueDate(1), DateTime(2027, 3, 10, 18));
   });
 
-  test('paiement à temps : pas de pénalité', () {
+  test('ordre par défaut : inscription, 2e mains après tous les 1ers tours', () {
     final t = makeTontine();
-    final m = addMember(t, 'awa');
-    pay(t, m, PaymentKind.cotisation, 50000, DateTime(2026, 12, 7, 12), week: 0);
-    final now = DateTime(2026, 12, 20);
-    expect(t.status(m, 0, now), WeekStatus.paye);
-    expect(t.penaltyApplies(m, 0, now), isFalse);
+    addMember(t, 'A');
+    addMember(t, 'B', 2);
+    addMember(t, 'C');
+    final c = startCycle(t);
+    expect(order(t, c), ['A', 'B', 'C', 'B']);
+    expect(c.totalParts, 4);
+    expect(t.pot(c), 200000);
   });
 
-  test('paiement dans le délai de 48 h : pas de pénalité', () {
+  test('demi-mains associées deux par deux, 1 main ½', () {
     final t = makeTontine();
-    final m = addMember(t, 'awa');
-    pay(t, m, PaymentKind.cotisation, 50000, DateTime(2026, 12, 9, 17), week: 0);
-    expect(t.penaltyApplies(m, 0, DateTime(2026, 12, 20)), isFalse);
+    addMember(t, 'A');
+    addMember(t, 'B', 0.5);
+    addMember(t, 'C', 1.5);
+    addMember(t, 'D', 0.5);
+    final c = startCycle(t);
+    // 1er passage : A, B(½)+D(½), C ; puis la demi-main restante de C seule.
+    expect(order(t, c), ['A', 'B (½) + D (½)', 'C', 'C (½)']);
+    expect(t.unpairedHalves(c), 1); // total 3,5 mains : il manque un associé
+    expect(t.pot(c), 175000);
+    final half = c.slots[1];
+    expect(t.shareAmount(c, half.shares.first), 87500);
   });
 
-  test('paiement après 48 h : pénalité', () {
+  test('cotisation = montant × mains', () {
     final t = makeTontine();
-    final m = addMember(t, 'awa');
-    pay(t, m, PaymentKind.cotisation, 50000, DateTime(2026, 12, 10), week: 0);
-    final now = DateTime(2026, 12, 11);
-    expect(t.status(m, 0, now), WeekStatus.payeEnRetard);
-    expect(t.penaltyApplies(m, 0, now), isTrue);
+    final a = addMember(t, 'A', 2);
+    final b = addMember(t, 'B', 0.5);
+    startCycle(t);
+    expect(t.dueFor(a, 0), 100000);
+    expect(t.dueFor(b, 0), 25000);
+    expect(t.expectedFor(0), 125000);
   });
 
-  test('paiement partiel puis non soldé : en retard', () {
+  test('collecte complète seulement quand tout le monde a payé', () {
     final t = makeTontine();
-    final m = addMember(t, 'awa');
-    pay(t, m, PaymentKind.cotisation, 20000, DateTime(2026, 12, 7), week: 0);
-    expect(t.status(m, 0, DateTime(2026, 12, 8)), WeekStatus.partiel);
-    expect(t.status(m, 0, DateTime(2026, 12, 10)), WeekStatus.enRetard);
-    expect(t.remainingFor(m, 0), 30000);
+    final a = addMember(t, 'A');
+    final b = addMember(t, 'B');
+    startCycle(t);
+    pay(t, a, 50000, DateTime(2026, 12, 7), 0);
+    expect(t.isCollectionComplete(0), isFalse);
+    pay(t, b, 50000, DateTime(2026, 12, 8), 0);
+    expect(t.isCollectionComplete(0), isTrue);
+    expect(t.collectedFor(0), 100000);
   });
 
-  test('pénalité annulée par l\'administrateur', () {
+  test('retard après 48 h : pénalité', () {
     final t = makeTontine();
-    final m = addMember(t, 'awa');
-    t.waivedPenalties.add(Tontine.penaltyKey(m.id, 0));
-    expect(t.isLate(m, 0, DateTime(2026, 12, 11)), isTrue);
-    expect(t.penaltyApplies(m, 0, DateTime(2026, 12, 11)), isFalse);
+    final a = addMember(t, 'A');
+    startCycle(t);
+    pay(t, a, 50000, DateTime(2026, 12, 10), 0);
+    expect(t.status(a, 0, DateTime(2026, 12, 11)), WeekStatus.payeEnRetard);
+    expect(t.penaltyApplies(a, 0, DateTime(2026, 12, 11)), isTrue);
+    t.waivedPenalties.add(Tontine.penaltyKey(a.id, 0));
+    expect(t.penaltyApplies(a, 0, DateTime(2026, 12, 11)), isFalse);
   });
 
-  test('résumé du membre : épargne, dettes, pénalités', () {
+  test('remise : tour verrouillé, a déjà pris, cycle complet', () {
     final t = makeTontine();
-    final m = addMember(t, 'awa');
-    pay(t, m, PaymentKind.adhesion, 20000, DateTime(2026, 12, 7));
-    pay(t, m, PaymentKind.cotisation, 50000, DateTime(2026, 12, 7), week: 0);
-    // Semaine 1 (échéance 14/12) non payée ; on est le 17/12.
-    final s = t.summary(m, DateTime(2026, 12, 17));
-    expect(s.epargne, 50000);
-    expect(s.adhesionDue, 0);
-    // semaine 1 non payée + semaine 2 en cours
-    expect(s.cotisationDue, 100000);
-    expect(s.penaltiesIncurred, 10000);
-    expect(s.totalDue, 110000);
+    final a = addMember(t, 'A');
+    final b = addMember(t, 'B');
+    final c = startCycle(t);
+    expect(t.isSlotLocked(c.slots[0]), isFalse);
+    remise(t, c.slots[0], c.slots[0].shares.first, DateTime(2026, 12, 9));
+    expect(t.isSlotLocked(c.slots[0]), isTrue);
+    expect(t.hasTaken(a, c), isTrue);
+    expect(t.hasTaken(b, c), isFalse);
+    expect(t.isCycleComplete(c), isFalse);
+    remise(t, c.slots[1], c.slots[1].shares.first, DateTime(2026, 12, 16));
+    expect(t.isCycleComplete(c), isTrue);
+    expect(t.summary(a, DateTime(2026, 12, 9)).received, 100000);
   });
 
-  test('changement de montant : seulement à partir de la semaine indiquée', () {
+  test('celui qui a déjà pris doit encore cotiser', () {
     final t = makeTontine();
-    t.setAmounts(fromWeek: 3, weeklyAmount: 100000, penaltyAmount: 15000);
-    expect(t.weeklyAmount(2), 50000);
-    expect(t.weeklyAmount(3), 100000);
-    expect(t.penaltyAmount(10), 15000);
-    t.setAmounts(fromWeek: 5, weeklyAmount: 75000, penaltyAmount: 15000);
-    expect(t.weeklyAmount(4), 100000);
-    expect(t.weeklyAmount(5), 75000);
-    // Refaire la règle de la semaine 3 supprime les suivantes.
-    t.setAmounts(fromWeek: 3, weeklyAmount: 60000, penaltyAmount: 10000);
-    expect(t.weeklyAmount(8), 60000);
+    final a = addMember(t, 'A');
+    addMember(t, 'B');
+    final c = startCycle(t);
+    pay(t, a, 50000, DateTime(2026, 12, 7), 0);
+    remise(t, c.slots[0], c.slots[0].shares.first, DateTime(2026, 12, 9));
+    // Le 15 décembre, la collecte du tour 2 (14/12) est passée.
+    final s = t.summary(a, DateTime(2026, 12, 15));
+    expect(s.cotisationDue, 50000);
   });
 
-  test('membre retiré : ne doit plus cotiser', () {
+  test('membres hors cycle : ne doivent rien', () {
     final t = makeTontine();
-    final m = addMember(t, 'awa')..leftWeek = 2;
-    expect(t.owes(m, 1), isTrue);
-    expect(t.owes(m, 2), isFalse);
+    addMember(t, 'A');
+    startCycle(t);
+    final late = addMember(t, 'Z'); // inscrit après le début
+    expect(t.owes(late, 0), isFalse);
+    expect(t.dueFor(late, 0), 0);
   });
 
-  test('rapport sur une période', () {
+  test('rapport : cotisations, remises, caisse admin', () {
     final t = makeTontine();
-    final a = addMember(t, 'awa');
-    final b = addMember(t, 'bah');
-    pay(t, a, PaymentKind.adhesion, 20000, DateTime(2026, 12, 7));
-    pay(t, a, PaymentKind.cotisation, 50000, DateTime(2026, 12, 7), week: 0);
-    pay(t, b, PaymentKind.cotisation, 50000, DateTime(2026, 12, 12), week: 0);
-    pay(t, b, PaymentKind.penalite, 10000, DateTime(2026, 12, 12));
+    final a = addMember(t, 'A');
+    final b = addMember(t, 'B');
+    final c = startCycle(t);
+    t.payments.add(Payment(
+        id: gen(),
+        memberId: a.id,
+        kind: PaymentKind.adhesion,
+        amount: 20000,
+        method: 'Espèces',
+        date: DateTime(2026, 12, 7)));
+    pay(t, a, 50000, DateTime(2026, 12, 7), 0);
+    pay(t, b, 50000, DateTime(2026, 12, 10), 0); // en retard
+    t.payments.add(Payment(
+        id: gen(),
+        memberId: b.id,
+        kind: PaymentKind.penalite,
+        amount: 10000,
+        method: 'Espèces',
+        date: DateTime(2026, 12, 10)));
+    remise(t, c.slots[0], c.slots[0].shares.first, DateTime(2026, 12, 10));
     final r = t.report(DateTime(2026, 12, 1), DateTime(2026, 12, 13),
         DateTime(2026, 12, 13));
     expect(r.weeks, [0]);
     expect(r.cotisations, 100000);
-    expect(r.adhesions, 20000);
-    expect(r.penalites, 10000);
-    expect(r.encaisse, 130000);
-    expect(r.expectedCotisations, 100000);
+    expect(r.remises, 100000);
+    expect(r.caisseAdmin, 30000);
+    expect(r.cagnotteEnAttente, 0);
     expect(r.lateCount, 1);
-    expect(r.totalEpargne, 100000);
-    expect(r.caisseCommune, 30000);
-    expect(r.rows.length, 2);
-  });
-
-  test('fréquence journalière', () {
-    final t = makeTontine()..settings.frequency = Frequency.journalier;
-    expect(t.firstDue, DateTime(2026, 12, 7, 18));
-    expect(t.dueDate(3), DateTime(2026, 12, 10, 18));
-    expect(t.currentWeek(DateTime(2026, 12, 7, 12)), 0);
-    expect(t.currentWeek(DateTime(2026, 12, 7, 19)), 1);
-    // Un an plus tard : calcul direct, sans boucle sur chaque jour.
-    expect(t.currentWeek(DateTime(2027, 12, 7, 12)), 365);
-    expect(t.periodName(0), 'Jour 1');
-  });
-
-  test('fréquence mensuelle : le jour du mois choisi', () {
-    final t = makeTontine()
-      ..settings.frequency = Frequency.mensuel
-      ..settings.dueDayOfMonth = 5;
-    // Début le 7 décembre, après le 5 : première échéance le 5 janvier.
-    expect(t.firstDue, DateTime(2027, 1, 5, 18));
-    expect(t.dueDate(1), DateTime(2027, 2, 5, 18));
-    expect(t.dueDate(11), DateTime(2027, 12, 5, 18));
-    expect(t.currentWeek(DateTime(2027, 1, 20)), 1);
-    expect(t.deadline(0), DateTime(2027, 1, 7, 18));
-    expect(t.periodName(1), 'Mois 2');
-  });
-
-  test('fréquence trimestrielle', () {
-    final t = makeTontine()
-      ..settings.frequency = Frequency.trimestriel
-      ..settings.dueDayOfMonth = 10;
-    expect(t.firstDue, DateTime(2026, 12, 10, 18));
-    expect(t.dueDate(1), DateTime(2027, 3, 10, 18));
-    expect(t.dueDate(4), DateTime(2027, 12, 10, 18));
-    expect(t.currentWeek(DateTime(2027, 4, 1)), 2);
-  });
-
-  test('paiement supprimé : les calculs se mettent à jour', () {
-    final t = makeTontine();
-    final m = addMember(t, 'awa');
-    pay(t, m, PaymentKind.cotisation, 50000, DateTime(2026, 12, 7), week: 0);
-    expect(t.remainingFor(m, 0), 0);
-    t.payments.clear();
-    t.invalidate();
-    expect(t.remainingFor(m, 0), 50000);
+    expect(r.rows.firstWhere((x) => x.member.id == 'A').hasTaken, isTrue);
   });
 
   test('sauvegarde JSON : aller-retour sans perte', () {
     final t = makeTontine();
-    final m = addMember(t, 'awa');
-    pay(t, m, PaymentKind.cotisation, 50000, DateTime(2026, 12, 7), week: 0);
-    t.waivedPenalties.add(Tontine.penaltyKey(m.id, 1));
+    addMember(t, 'A', 1.5);
+    addMember(t, 'B', 0.5);
+    final c = startCycle(t);
+    remise(t, c.slots[0], c.slots[0].shares.first, DateTime(2026, 12, 9));
     final copy = Tontine.fromJson(
         jsonDecode(jsonEncode(t.toJson())) as Map<String, dynamic>);
-    expect(copy.members.single.name, 'awa');
-    expect(copy.payments.single.amount, 50000);
-    expect(copy.payments.single.kind, PaymentKind.cotisation);
-    expect(copy.waivedPenalties, t.waivedPenalties);
-    expect(copy.settings.amountRules.single.weeklyAmount, 50000);
-    expect(copy.id, t.id);
-    expect(copy.settings.frequency, Frequency.hebdomadaire);
+    expect(copy.members.first.parts, 1.5);
+    expect(copy.cycles.single.slots.length, c.slots.length);
+    expect(copy.isSlotLocked(copy.cycle.slots[0]), isTrue);
+    expect(copy.pot(copy.cycle), 100000);
+  });
+
+  test('ancienne sauvegarde (mode épargne) : un cycle est créé', () {
+    final old = {
+      'settings': {
+        'name': 'Ancienne',
+        'maxMembers': 20,
+        'membershipFee': 20000,
+        'penaltyDelayHours': 48,
+        'dueWeekday': 1,
+        'dueHour': 18,
+        'startDate': '2026-12-07T00:00:00.000',
+        'currency': 'GNF',
+        'amountRules': [
+          {'fromWeek': 0, 'weeklyAmount': 50000, 'penaltyAmount': 10000}
+        ],
+      },
+      'members': [
+        {'id': 'm1', 'name': 'Awa', 'phone': '', 'joinWeek': 0, 'membershipFee': 20000}
+      ],
+      'payments': [],
+    };
+    final t = Tontine.fromJson(old);
+    expect(t.settings.amount, 50000);
+    expect(t.cycles.single.slots.length, 1);
+    expect(t.members.single.parts, 1);
   });
 }

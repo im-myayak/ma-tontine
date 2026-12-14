@@ -9,7 +9,7 @@ import 'members_screen.dart';
 import 'reports_screen.dart';
 import 'settings_screen.dart';
 import 'tontines_screen.dart';
-import 'weeks_screen.dart';
+import 'order_screen.dart';
 
 class HomeShell extends StatefulWidget {
   const HomeShell({super.key});
@@ -24,7 +24,7 @@ class _HomeShellState extends State<HomeShell> {
   static const _pages = [
     DashboardScreen(),
     MembersScreen(),
-    WeeksScreen(),
+    OrderScreen(),
     ReportsScreen(),
   ];
 
@@ -89,7 +89,7 @@ class _HomeShellState extends State<HomeShell> {
         ],
       ),
       body: _pages[_index],
-      floatingActionButton: _index == 1
+      floatingActionButton: _index == 1 && !store.t.closed
           ? FloatingActionButton.extended(
               onPressed: () {
                 if (!store.canAddMember) {
@@ -111,7 +111,7 @@ class _HomeShellState extends State<HomeShell> {
           NavigationDestination(icon: Icon(Icons.home), label: 'Accueil'),
           NavigationDestination(icon: Icon(Icons.groups), label: 'Membres'),
           NavigationDestination(
-              icon: Icon(Icons.calendar_month), label: 'Échéances'),
+              icon: Icon(Icons.format_list_numbered), label: 'Ordre'),
           NavigationDestination(icon: Icon(Icons.summarize), label: 'Rapports'),
         ],
       ),

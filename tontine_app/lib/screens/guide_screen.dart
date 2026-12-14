@@ -7,17 +7,18 @@ class GuideScreen extends StatelessWidget {
     (
       Icons.settings,
       '1. Régler la tontine',
-      'Chaque tontine a un nom et un code unique. Choisissez le rythme : '
-          'journalier, hebdomadaire, mensuel ou trimestriel, puis le montant, '
-          'les frais d\'adhésion, la pénalité et le délai avant pénalité.\n'
-          'Tout reste modifiable (menu ⋮ > Paramètres). Un changement de '
-          'cotisation ou de pénalité s\'applique à partir de la période suivante.'
+      'Chaque tontine a un nom et un code unique. Choisissez le rythme '
+          '(journalier, hebdomadaire, mensuel ou trimestriel), le montant d\'une '
+          'main, les frais d\'adhésion, la pénalité et le délai de remise '
+          '(2 jours après la collecte par défaut).\n'
+          'Pendant un cycle, les montants changés s\'appliquent au cycle suivant.'
     ),
     (
       Icons.person_add,
       '2. Inscrire les membres',
-      'Onglet Membres > Ajouter. Indiquez le nom, le numéro Orange Money et '
-          'l\'échéance à partir de laquelle la personne cotise.'
+      'Onglet Membres > Ajouter, dans l\'ordre de passage souhaité : l\'ordre '
+          'd\'inscription donne l\'ordre de passage. Choisissez ½, 1, 1½ ou 2 '
+          'mains. Les demi-mains sont associées deux par deux.'
     ),
     (
       Icons.badge,
@@ -26,12 +27,9 @@ class GuideScreen extends StatelessWidget {
     ),
     (
       Icons.phone_android,
-      '4. À chaque échéance : encaisser les cotisations',
-      'Le membre envoie sa cotisation par Orange Money au numéro de '
-          'l\'administrateur. À la réception du SMS de confirmation, '
-          'touchez son nom dans Accueil (ou Échéances) et recopiez la '
-          'référence de la transaction. Les paiements en espèces sont aussi '
-          'possibles.'
+      '4. À chaque collecte : encaisser les cotisations',
+      'Chacun cotise selon ses mains, par Orange Money ou en espèces. '
+          'Touchez son nom dans Accueil et recopiez la référence du SMS.'
     ),
     (
       Icons.gavel,
@@ -41,11 +39,12 @@ class GuideScreen extends StatelessWidget {
           'pouvez l\'encaisser ou l\'annuler (cas exceptionnel).'
     ),
     (
-      Icons.savings,
-      '6. Épargne et retraits',
-      'Les cotisations forment l\'épargne de chaque membre. Les adhésions et '
-          'pénalités vont dans la caisse commune. Pour rendre de l\'argent, '
-          'enregistrez un « Retrait d\'épargne » dans la fiche du membre.'
+      Icons.payments,
+      '6. Remettre la cagnotte',
+      'Quand tout le monde a payé, la remise est prête (Accueil > Remises '
+          'prêtes). On attend que la collecte soit complète. Le tour remis '
+          'devient grisé dans l\'onglet Ordre et ne peut plus bouger. '
+          'Les adhésions et pénalités vont à la caisse de l\'administrateur.'
     ),
     (
       Icons.summarize,

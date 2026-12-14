@@ -1,4 +1,4 @@
-// Enregistrement des données sur le téléphone et actions de l'administrateur.
+// Enregistrement des données sur l'appareil et actions de l'administrateur.
 
 import 'dart:convert';
 import 'dart:math';
@@ -49,6 +49,9 @@ class TontineStore extends ChangeNotifier {
         await _prefs!.remove(_legacyKey);
       }
     }
+    for (final x in tontines) {
+      _refreshStart(x);
+    }
     notifyListeners();
   }
 
@@ -61,7 +64,7 @@ class TontineStore extends ChangeNotifier {
   }
 
   Map<String, dynamic> _allJson() => {
-        'version': 2,
+        'version': 3,
         'current': _currentId,
         'tontines': tontines.map((x) => x.toJson()).toList(),
       };
@@ -89,12 +92,15 @@ class TontineStore extends ChangeNotifier {
 
   static String normalizeCode(String code) => code.trim().toUpperCase();
 
-  bool isCodeAvailable(String code, {String? exceptId}) => !tontines.any((x) =>
-      x.id != exceptId && x.settings.code == normalizeCode(code));
+  bool isCodeAvailable(String code, {String? exceptId}) => !tontines.any(
+      (x) => x.id != exceptId && x.settings.code == normalizeCode(code));
 
   Future<void> create(TontineSettings settings) async {
     settings.code = normalizeCode(settings.code);
     final t = Tontine(id: _newId(), settings: settings);
+    final cw = t.currentWeek(now());
+    t.cycles.add(t.newCycle(
+        number: 1, startWeek: cw < 0 ? 0 : cw, idGen: _newId));
     tontines.add(t);
     _currentId = t.id;
     await _save();
@@ -102,12 +108,7 @@ class TontineStore extends ChangeNotifier {
 
   Future<void> open(Tontine t) async {
     _currentId = t.id;
-    await _save();
-  }
-
-  /// Ferme la tontine ouverte (retour à la liste « Mes tontines »).
-  Future<void> close() async {
-    _currentId = null;
+    _refreshStart(t);
     await _save();
   }
 
@@ -117,23 +118,52 @@ class TontineStore extends ChangeNotifier {
     await _save();
   }
 
-  /// Enregistre les paramètres de la tontine ouverte. Les montants modifiés
-  /// s'appliquent à partir de la période suivante (ou dès le début si aucune
-  /// cotisation n'a encore été enregistrée). Le calendrier (fréquence, date
-  /// de début, jour, heure) n'est modifiable qu'avant la première cotisation.
-  Future<void> updateSettings(
-    TontineSettings draft, {
-    required int amount,
-    required int penaltyAmount,
-  }) async {
+  /// Tant que le cycle n'a pas commencé, sa première collecte suit la date
+  /// du jour (pas de retard compté pour des périodes passées sans activité).
+  void _refreshStart(Tontine t) {
+    final c = t.cycle;
+    if (t.isCycleStarted(c)) return;
+    final cw = t.currentWeek(now());
+    final prevEnd = t.cycles.length > 1 ? t.cycles[t.cycles.length - 2].endWeek : 0;
+    final start = max(prevEnd, cw < 0 ? 0 : cw);
+    if (c.startWeek < start) c.startWeek = start;
+  }
+
+  /// Reconstruit l'ordre du cycle en cours, s'il n'a pas commencé, à partir
+  /// des membres actifs (ordre d'inscription).
+  void _rebuildIfNotStarted() {
+    final c = t.cycle;
+    if (t.isCycleStarted(c)) return;
+    final fresh = t.newCycle(
+        number: c.number, startWeek: c.startWeek, idGen: _newId);
+    c
+      ..parts = fresh.parts
+      ..baseAmount = fresh.baseAmount
+      ..penaltyAmount = fresh.penaltyAmount
+      ..slots = fresh.slots;
+    _refreshStart(t);
+  }
+
+  bool get cycleStarted => t.isCycleStarted(t.cycle);
+
+  /// Le calendrier (fréquence, date de début, jour, heure) n'est modifiable
+  /// qu'avant la toute première cotisation.
+  bool get canChangeCalendar =>
+      !t.payments.any((p) => p.kind == PaymentKind.cotisation);
+
+  /// Enregistre les paramètres. Montants : appliqués au cycle en cours s'il
+  /// n'a pas commencé, sinon au prochain cycle.
+  Future<void> updateSettings(TontineSettings draft) async {
     final s = t.settings;
-    final effective = amountsEffectiveWeek;
     s
       ..name = draft.name
       ..code = normalizeCode(draft.code)
       ..maxMembers = draft.maxMembers
+      ..amount = draft.amount
       ..membershipFee = draft.membershipFee
+      ..penaltyAmount = draft.penaltyAmount
       ..penaltyDelayHours = draft.penaltyDelayHours
+      ..payoutDelayDays = draft.payoutDelayDays
       ..currency = draft.currency;
     if (canChangeCalendar) {
       s
@@ -143,83 +173,120 @@ class TontineStore extends ChangeNotifier {
         ..dueHour = draft.dueHour
         ..startDate = draft.startDate;
     }
-    t.setAmounts(
-      fromWeek: effective,
-      weeklyAmount: amount,
-      penaltyAmount: penaltyAmount,
-    );
+    final c = t.cycle;
+    if (!t.isCycleStarted(c)) {
+      c
+        ..baseAmount = s.amount
+        ..penaltyAmount = s.penaltyAmount;
+      _refreshStart(t);
+    }
     await _save();
-  }
-
-  /// Le calendrier (date de début, jour, heure) ne peut plus changer une fois
-  /// qu'une cotisation a été enregistrée, pour ne pas fausser l'historique.
-  bool get canChangeCalendar =>
-      !t.payments.any((p) => p.kind == PaymentKind.cotisation);
-
-  /// Semaine à partir de laquelle un changement de montant s'applique.
-  int get amountsEffectiveWeek {
-    if (canChangeCalendar) return 0;
-    return t.currentWeek(now()) + 1;
   }
 
   // ---------- Membres ----------
 
-  bool get canAddMember => t.activeMembers(now()).length < t.settings.maxMembers;
+  bool get canAddMember => t.activeMembers.length < t.settings.maxMembers;
 
-  Future<Member> addMember({
+  /// Ajoute un membre. Si le cycle a commencé, il est mis en attente et
+  /// participera au prochain cycle. Renvoie true s'il est en attente.
+  Future<bool> addMember({
     required String name,
     required String phone,
+    required double parts,
     String note = '',
-    int? joinWeek,
   }) async {
-    final cw = t.currentWeek(now());
-    final m = Member(
+    t.members.add(Member(
       id: _newId(),
       name: name,
       phone: phone,
       note: note,
-      joinWeek: joinWeek ?? (cw < 0 ? 0 : cw),
+      parts: parts,
       membershipFee: t.settings.membershipFee,
-    );
-    t.members.add(m);
+    ));
+    final waiting = cycleStarted;
+    _rebuildIfNotStarted();
     await _save();
-    return m;
+    return waiting;
   }
 
+  /// Modifie un membre. Un changement de mains pendant un cycle commencé
+  /// s'applique au prochain cycle.
   Future<void> updateMember(
     Member m, {
     required String name,
     required String phone,
     required String note,
-    required int joinWeek,
+    required double parts,
   }) async {
+    final partsChanged = m.parts != parts;
     m
       ..name = name
       ..phone = phone
       ..note = note
-      ..joinWeek = joinWeek;
+      ..parts = parts;
+    if (partsChanged) _rebuildIfNotStarted();
     await _save();
   }
 
-  /// Retire un membre : supprimé s'il n'a aucun paiement, sinon il arrête de
-  /// cotiser à partir de la semaine en cours et son historique est conservé.
+  bool isInCurrentCycle(Member m) => (t.cycle.parts[m.id] ?? 0) > 0;
+
+  /// En attente : inscrit pendant un cycle commencé, participera au suivant.
+  bool isWaiting(Member m) => m.active && !isInCurrentCycle(m);
+
+  /// Retire un membre. S'il participe à un cycle commencé, il termine ce
+  /// cycle (cotisations et tours) et ne participera pas au suivant.
+  /// Supprimé complètement s'il n'a aucun paiement.
   Future<void> removeMember(Member m) async {
-    if (!t.payments.any((p) => p.memberId == m.id)) {
+    m.active = false;
+    final locked = cycleStarted && isInCurrentCycle(m);
+    if (!locked && !t.payments.any((p) => p.memberId == m.id)) {
       t.members.remove(m);
-    } else {
-      final cw = t.currentWeek(now());
-      m.leftWeek = cw < m.joinWeek ? m.joinWeek : cw;
     }
+    _rebuildIfNotStarted();
     await _save();
   }
 
   Future<void> reactivateMember(Member m) async {
-    final cw = t.currentWeek(now());
-    if (m.leftWeek != null && cw > m.leftWeek!) {
-      // Les semaines d'absence ne sont pas dues : il reprend maintenant.
-      m.joinWeek = cw;
-    }
-    m.leftWeek = null;
+    m.active = true;
+    _rebuildIfNotStarted();
+    await _save();
+  }
+
+  // ---------- Ordre de passage ----------
+
+  /// Réordonne les tours non verrouillés du cycle en cours. [unlockedIds]
+  /// donne le nouvel ordre des tours non verrouillés ; les tours verrouillés
+  /// gardent leur place.
+  Future<void> reorderUnlocked(List<String> unlockedIds) async {
+    final c = t.cycle;
+    final byId = {for (final s in c.slots) s.id: s};
+    final queue = unlockedIds.map((id) => byId[id]!).toList();
+    c.slots = [
+      for (final s in c.slots) t.isSlotLocked(s) ? s : queue.removeAt(0),
+    ];
+    await _save();
+  }
+
+  /// Place ce tour comme le prochain à ramasser (premier tour non verrouillé).
+  Future<void> moveToNext(Slot slot) async {
+    final c = t.cycle;
+    final unlocked = c.slots.where((s) => !t.isSlotLocked(s)).toList()
+      ..remove(slot)
+      ..insert(0, slot);
+    await reorderUnlocked(unlocked.map((s) => s.id).toList());
+  }
+
+  /// Échange l'associé : la demi-main [keep] du tour [a] est désormais
+  /// associée à la demi-main [partner] du tour [b] (les deux autres
+  /// demi-mains sont associées ensemble).
+  Future<void> changePartner(
+      Slot a, SlotShare keep, Slot b, SlotShare partner) async {
+    final aOther = a.shares.where((s) => s != keep).toList();
+    final bOther = b.shares.where((s) => s != partner).toList();
+    a.shares = [keep, partner];
+    b.shares = [...aOther, ...bOther];
+    final c = t.cycle;
+    if (b.shares.isEmpty) c.slots.remove(b);
     await _save();
   }
 
@@ -234,12 +301,36 @@ class TontineStore extends ChangeNotifier {
     required String reference,
     required DateTime date,
   }) async {
+    if (kind == PaymentKind.cotisation) _refreshStart(t);
     t.payments.add(Payment(
       id: _newId(),
       memberId: member.id,
       kind: kind,
       week: kind == PaymentKind.cotisation ? week : null,
       amount: amount,
+      method: method,
+      reference: reference,
+      date: date,
+    ));
+    t.invalidate();
+    await _save();
+  }
+
+  /// Enregistre la remise de la cagnotte à un bénéficiaire du tour.
+  Future<void> addRemise({
+    required Slot slot,
+    required SlotShare share,
+    required String method,
+    required String reference,
+    required DateTime date,
+  }) async {
+    final c = t.cycleOfSlot(slot.id)!;
+    t.payments.add(Payment(
+      id: _newId(),
+      memberId: share.memberId,
+      kind: PaymentKind.remise,
+      slotId: slot.id,
+      amount: t.shareAmount(c, share),
       method: method,
       reference: reference,
       date: date,
@@ -264,6 +355,26 @@ class TontineStore extends ChangeNotifier {
     await _save();
   }
 
+  // ---------- Fin de cycle ----------
+
+  /// Relance un nouveau cycle avec les membres actifs (ordre d'inscription).
+  Future<void> relaunch() async {
+    final prev = t.cycle;
+    final cw = t.currentWeek(now());
+    t.cycles.add(t.newCycle(
+      number: prev.number + 1,
+      startWeek: max(prev.endWeek, cw),
+      idGen: _newId,
+    ));
+    await _save();
+  }
+
+  /// Clôture la tontine : elle reste consultable mais n'est plus modifiable.
+  Future<void> closeTontine() async {
+    t.closed = true;
+    await _save();
+  }
+
   // ---------- Sauvegarde ----------
 
   /// Sauvegarde de toutes les tontines de l'appareil.
@@ -275,7 +386,6 @@ class TontineStore extends ChangeNotifier {
   Future<void> importJson(String text) async {
     final j = jsonDecode(text) as Map<String, dynamic>;
     if (j.containsKey('tontines')) {
-      // Valider entièrement avant de remplacer quoi que ce soit.
       final parsed = (j['tontines'] as List)
           .map((e) => Tontine.fromJson(e as Map<String, dynamic>))
           .toList();

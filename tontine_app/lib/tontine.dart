@@ -1,5 +1,9 @@
-// Règles de calcul de la tontine : semaines, échéances, retards, pénalités,
-// soldes et rapports. Aucune dépendance à Flutter : testable seul.
+// Règles de calcul de la tontine rotative : calendrier, cycles, ordre de
+// passage, cotisations, retards, pénalités, remises et rapports.
+// Aucune dépendance à Flutter : testable seul.
+//
+// Dans le code, « week » désigne une période de collecte (jour, semaine,
+// mois ou trimestre selon la fréquence), numérotée depuis le début.
 
 import 'models.dart';
 
@@ -18,7 +22,7 @@ extension WeekStatusLabel on WeekStatus {
 
 class MemberSummary {
   final int cotisationsPaid;
-  final int retraits;
+  final int received;
   final int adhesionPaid;
   final int adhesionDue;
   final int cotisationDue;
@@ -28,7 +32,7 @@ class MemberSummary {
 
   const MemberSummary({
     required this.cotisationsPaid,
-    required this.retraits,
+    required this.received,
     required this.adhesionPaid,
     required this.adhesionDue,
     required this.cotisationDue,
@@ -37,7 +41,6 @@ class MemberSummary {
     required this.lateWeeks,
   });
 
-  int get epargne => cotisationsPaid - retraits;
   int get penaltyDue =>
       penaltiesIncurred > penaltiesPaid ? penaltiesIncurred - penaltiesPaid : 0;
   int get totalDue => adhesionDue + cotisationDue + penaltyDue;
@@ -45,20 +48,22 @@ class MemberSummary {
 
 class MemberReportRow {
   final Member member;
+  final double parts;
   final int cotisations;
+  final int received;
   final int penaltiesIncurred;
-  final int penaltiesPaid;
   final int lateWeeks;
-  final int epargne;
+  final bool hasTaken;
   final int resteDu;
 
   const MemberReportRow({
     required this.member,
+    required this.parts,
     required this.cotisations,
+    required this.received,
     required this.penaltiesIncurred,
-    required this.penaltiesPaid,
     required this.lateWeeks,
-    required this.epargne,
+    required this.hasTaken,
     required this.resteDu,
   });
 }
@@ -70,11 +75,15 @@ class Report {
   final int adhesions;
   final int cotisations;
   final int penalites;
-  final int retraits;
+  final int remises;
   final int expectedCotisations;
   final int lateCount;
-  final int totalEpargne;
-  final int caisseCommune;
+
+  /// Adhésions + pénalités : argent de l'administrateur.
+  final int caisseAdmin;
+
+  /// Cotisations collectées mais pas encore remises.
+  final int cagnotteEnAttente;
   final List<MemberReportRow> rows;
 
   const Report({
@@ -84,25 +93,26 @@ class Report {
     required this.adhesions,
     required this.cotisations,
     required this.penalites,
-    required this.retraits,
+    required this.remises,
     required this.expectedCotisations,
     required this.lateCount,
-    required this.totalEpargne,
-    required this.caisseCommune,
+    required this.caisseAdmin,
+    required this.cagnotteEnAttente,
     required this.rows,
   });
 
   int get encaisse => adhesions + cotisations + penalites;
-  int get soldeCaisse => totalEpargne + caisseCommune;
 }
 
-/// Une tontine. Dans le code, « week » désigne une période de cotisation
-/// (jour, semaine, mois ou trimestre selon la fréquence choisie).
 class Tontine {
   final String id;
   TontineSettings settings;
   final List<Member> members;
   final List<Payment> payments;
+  final List<Cycle> cycles;
+
+  /// Tontine clôturée : consultable mais plus modifiable.
+  bool closed;
 
   /// Pénalités annulées par l'administrateur, clé "memberId|période".
   final Set<String> waivedPenalties;
@@ -112,10 +122,13 @@ class Tontine {
     required this.settings,
     List<Member>? members,
     List<Payment>? payments,
+    List<Cycle>? cycles,
+    this.closed = false,
     Set<String>? waivedPenalties,
   })  : id = id ?? DateTime.now().microsecondsSinceEpoch.toString(),
         members = members ?? [],
         payments = payments ?? [],
+        cycles = cycles ?? [],
         waivedPenalties = waivedPenalties ?? {};
 
   // ---------- JSON ----------
@@ -125,34 +138,44 @@ class Tontine {
         'settings': settings.toJson(),
         'members': members.map((m) => m.toJson()).toList(),
         'payments': payments.map((p) => p.toJson()).toList(),
+        'cycles': cycles.map((c) => c.toJson()).toList(),
+        'closed': closed,
         'waivedPenalties': waivedPenalties.toList(),
       };
 
-  factory Tontine.fromJson(Map<String, dynamic> j) => Tontine(
-        id: j['id'] as String?,
-        settings:
-            TontineSettings.fromJson(j['settings'] as Map<String, dynamic>),
-        members: (j['members'] as List)
-            .map((e) => Member.fromJson(e as Map<String, dynamic>))
-            .toList(),
-        payments: (j['payments'] as List)
-            .map((e) => Payment.fromJson(e as Map<String, dynamic>))
-            .toList(),
-        waivedPenalties:
-            ((j['waivedPenalties'] as List?) ?? []).cast<String>().toSet(),
-      );
+  factory Tontine.fromJson(Map<String, dynamic> j) {
+    final t = Tontine(
+      id: j['id'] as String?,
+      settings: TontineSettings.fromJson(j['settings'] as Map<String, dynamic>),
+      members: (j['members'] as List)
+          .map((e) => Member.fromJson(e as Map<String, dynamic>))
+          .toList(),
+      payments: (j['payments'] as List)
+          .map((e) => Payment.fromJson(e as Map<String, dynamic>))
+          .toList(),
+      cycles: ((j['cycles'] as List?) ?? [])
+          .map((e) => Cycle.fromJson(e as Map<String, dynamic>))
+          .toList(),
+      closed: j['closed'] as bool? ?? false,
+      waivedPenalties:
+          ((j['waivedPenalties'] as List?) ?? []).cast<String>().toSet(),
+    );
+    // Ancienne version (mode épargne, sans cycle) : on crée le premier cycle.
+    if (t.cycles.isEmpty) {
+      var n = 0;
+      t.cycles.add(t.newCycle(
+        number: 1,
+        startWeek: 0,
+        idGen: () => 'migr${n++}',
+      ));
+    }
+    return t;
+  }
 
   // ---------- Calendrier ----------
 
   Frequency get frequency => settings.frequency;
 
-  /// « Semaine 3 », « Mois 2 », « Jour 15 »…
-  String periodName(int week) => '${frequency.unit} ${week + 1}';
-
-  /// Première échéance, à partir de la date de début :
-  /// - journalière : le jour même ;
-  /// - hebdomadaire : le prochain jour de la semaine choisi ;
-  /// - mensuelle / trimestrielle : le prochain jour du mois choisi.
   DateTime get firstDue {
     final s = settings.startDate;
     final h = settings.dueHour;
@@ -171,6 +194,7 @@ class Tontine {
     }
   }
 
+  /// Date de collecte de la période [week].
   DateTime dueDate(int week) {
     final f = firstDue;
     return switch (frequency) {
@@ -183,19 +207,24 @@ class Tontine {
     };
   }
 
+  /// Date de remise de la cagnotte collectée à la période [week].
+  DateTime payoutDate(int week) {
+    final d = dueDate(week);
+    return DateTime(
+        d.year, d.month, d.day + settings.payoutDelayDays, d.hour);
+  }
+
   /// Après cette date, une cotisation non soldée entraîne une pénalité.
   DateTime deadline(int week) =>
       dueDate(week).add(Duration(hours: settings.penaltyDelayHours));
 
-  /// Période en cours : celle dont l'échéance est la prochaine
-  /// (on « bascule » sur la suivante dès que l'échéance est passée).
+  /// Période en cours : celle dont la collecte est la prochaine.
   /// -1 si la tontine n'a pas encore commencé.
   int currentWeek(DateTime now) {
     final s = settings.startDate;
     if (now.isBefore(DateTime(s.year, s.month, s.day))) return -1;
     final f = firstDue;
     if (!now.isAfter(f)) return 0;
-    // Estimation directe puis ajustement (rapide même en journalier).
     final days = now.difference(f).inHours / 24;
     var w = (days / frequency.approxDays).floor();
     if (w < 0) w = 0;
@@ -208,41 +237,6 @@ class Tontine {
     return w;
   }
 
-  // ---------- Montants ----------
-
-  AmountRule ruleFor(int week) {
-    var r = settings.amountRules.first;
-    for (final x in settings.amountRules) {
-      if (x.fromWeek <= week) r = x;
-    }
-    return r;
-  }
-
-  int weeklyAmount(int week) => ruleFor(week).weeklyAmount;
-  int penaltyAmount(int week) => ruleFor(week).penaltyAmount;
-
-  /// Change les montants à partir de [fromWeek] (les semaines passées gardent
-  /// leurs anciens montants).
-  void setAmounts({
-    required int fromWeek,
-    required int weeklyAmount,
-    required int penaltyAmount,
-  }) {
-    final from = fromWeek < 0 ? 0 : fromWeek;
-    final current = ruleFor(from);
-    if (current.weeklyAmount == weeklyAmount &&
-        current.penaltyAmount == penaltyAmount) {
-      return;
-    }
-    final rules = settings.amountRules.where((r) => r.fromWeek < from).toList()
-      ..add(AmountRule(
-        fromWeek: from,
-        weeklyAmount: weeklyAmount,
-        penaltyAmount: penaltyAmount,
-      ));
-    settings.amountRules = rules;
-  }
-
   // ---------- Membres ----------
 
   Member? memberById(String id) {
@@ -252,28 +246,146 @@ class Tontine {
     return null;
   }
 
-  bool isActive(Member m, DateTime now) =>
-      m.leftWeek == null || m.leftWeek! > currentWeek(now);
+  String memberName(String id) => memberById(id)?.name ?? '?';
 
-  List<Member> activeMembers(DateTime now) =>
-      members.where((m) => isActive(m, now)).toList();
+  List<Member> get activeMembers => members.where((m) => m.active).toList();
 
-  /// Le membre doit-il cotiser pour cette semaine ?
-  bool owes(Member m, int week) =>
-      week >= m.joinWeek && (m.leftWeek == null || week < m.leftWeek!);
+  // ---------- Cycles et ordre de passage ----------
 
-  List<Member> membersOwing(int week) =>
-      members.where((m) => owes(m, week)).toList();
+  Cycle get cycle => cycles.last;
 
-  // ---------- Paiements ----------
+  Cycle? cycleOf(int week) {
+    for (final c in cycles) {
+      if (c.containsWeek(week)) return c;
+    }
+    return null;
+  }
 
-  Iterable<Payment> paymentsOf(String memberId, {PaymentKind? kind}) =>
-      payments.where(
-          (p) => p.memberId == memberId && (kind == null || p.kind == kind));
+  Cycle? cycleOfSlot(String slotId) {
+    for (final c in cycles) {
+      if (c.slots.any((s) => s.id == slotId)) return c;
+    }
+    return null;
+  }
 
-  // Index des cotisations par « membre|période », reconstruit quand la liste
-  // des paiements change (indispensable en journalier : des centaines de
-  // périodes).
+  int weekOfSlot(Cycle c, Slot s) => c.startWeek + c.slots.indexOf(s);
+
+  Slot? slotOfWeek(int week) {
+    final c = cycleOf(week);
+    return c?.slots[week - c.startWeek];
+  }
+
+  /// « Tour 3 » (numéro dans son cycle).
+  String periodName(int week) {
+    final c = cycleOf(week);
+    if (c == null) return '${frequency.unit} ${week + 1}';
+    return 'Tour ${week - c.startWeek + 1}';
+  }
+
+  String slotLabel(Slot s) => s.shares
+      .map((sh) => sh.fraction < 1
+          ? '${memberName(sh.memberId)} (½)'
+          : memberName(sh.memberId))
+      .join(' + ');
+
+  /// Ordre par défaut, dans l'ordre d'inscription :
+  /// 1er passage de chacun (main entière ou demi-main), puis, une fois tous
+  /// les premiers passages faits, les 2es mains et les demi-mains restantes.
+  /// Les demi-mains sont associées deux par deux dans cet ordre.
+  static List<Slot> defaultSlots(
+    List<Member> ordered,
+    Map<String, double> parts,
+    String Function() idGen,
+  ) {
+    final round1 = <SlotShare>[];
+    final round2 = <SlotShare>[];
+    for (final m in ordered) {
+      final p = parts[m.id] ?? 0;
+      if (p <= 0) continue;
+      if (p >= 1) {
+        round1.add(SlotShare(m.id, 1));
+        final rest = p - 1;
+        if (rest >= 1) {
+          round2.add(SlotShare(m.id, 1));
+        } else if (rest > 0) {
+          round2.add(SlotShare(m.id, 0.5));
+        }
+      } else {
+        round1.add(SlotShare(m.id, 0.5));
+      }
+    }
+    final slots = <Slot>[];
+    Slot? openHalf;
+    for (final u in [...round1, ...round2]) {
+      if (u.fraction >= 1) {
+        slots.add(Slot(id: idGen(), shares: [u]));
+      } else if (openHalf != null) {
+        openHalf.shares.add(u);
+        openHalf = null;
+      } else {
+        openHalf = Slot(id: idGen(), shares: [u]);
+        slots.add(openHalf);
+      }
+    }
+    return slots;
+  }
+
+  /// Nouveau cycle avec les membres actifs, dans l'ordre d'inscription.
+  Cycle newCycle({
+    required int number,
+    required int startWeek,
+    required String Function() idGen,
+  }) {
+    final active = activeMembers;
+    final parts = {for (final m in active) m.id: m.parts};
+    return Cycle(
+      number: number,
+      startWeek: startWeek,
+      parts: parts,
+      baseAmount: settings.amount,
+      penaltyAmount: settings.penaltyAmount,
+      slots: defaultSlots(active, parts, idGen),
+    );
+  }
+
+  /// Le cycle a commencé dès qu'une cotisation ou une remise y est
+  /// enregistrée : mains, montants et membres sont alors figés.
+  bool isCycleStarted(Cycle c) => payments.any((p) =>
+      (p.kind == PaymentKind.cotisation &&
+          p.week != null &&
+          c.containsWeek(p.week!)) ||
+      (p.kind == PaymentKind.remise &&
+          c.slots.any((s) => s.id == p.slotId)));
+
+  /// Nombre de demi-mains sans associé (doit être 0).
+  int unpairedHalves(Cycle c) =>
+      c.slots.where((s) => s.shares.length == 1 && s.isHalf).length;
+
+  // ---------- Cotisations ----------
+
+  double partsOf(Member m, int week) => cycleOf(week)?.parts[m.id] ?? 0;
+
+  bool owes(Member m, int week) => partsOf(m, week) > 0;
+
+  List<Member> membersOwing(int week) {
+    final c = cycleOf(week);
+    if (c == null) return [];
+    return members.where((m) => (c.parts[m.id] ?? 0) > 0).toList();
+  }
+
+  /// Montant que le membre doit verser pour la période (base × mains).
+  int dueFor(Member m, int week) {
+    final c = cycleOf(week);
+    if (c == null) return 0;
+    return (c.baseAmount * (c.parts[m.id] ?? 0)).round();
+  }
+
+  int penaltyAmount(int week) => cycleOf(week)?.penaltyAmount ?? 0;
+
+  /// Cagnotte d'un tour = base × total des mains du cycle.
+  int pot(Cycle c) => (c.baseAmount * c.totalParts).round();
+
+  // Index des cotisations par « membre|période ».
   Map<String, List<Payment>>? _index;
   int _indexedCount = -1;
 
@@ -304,13 +416,13 @@ class Tontine {
       cotisationsFor(m, week).fold(0, (s, p) => s + p.amount);
 
   int remainingFor(Member m, int week) {
-    final r = weeklyAmount(week) - paidFor(m, week);
+    final r = dueFor(m, week) - paidFor(m, week);
     return r > 0 ? r : 0;
   }
 
-  /// Date à laquelle la cotisation de la semaine a été entièrement payée.
   DateTime? completedAt(Member m, int week) {
-    final due = weeklyAmount(week);
+    final due = dueFor(m, week);
+    if (due <= 0) return null;
     var sum = 0;
     for (final p in cotisationsFor(m, week)) {
       sum += p.amount;
@@ -319,13 +431,23 @@ class Tontine {
     return null;
   }
 
+  int collectedFor(int week) =>
+      membersOwing(week).fold(0, (s, m) => s + paidFor(m, week));
+
+  int expectedFor(int week) =>
+      membersOwing(week).fold(0, (s, m) => s + dueFor(m, week));
+
+  /// Toutes les cotisations de la période sont réunies.
+  bool isCollectionComplete(int week) {
+    final owing = membersOwing(week);
+    return owing.isNotEmpty && owing.every((m) => remainingFor(m, week) == 0);
+  }
+
   static String penaltyKey(String memberId, int week) => '$memberId|$week';
 
   bool isWaived(Member m, int week) =>
       waivedPenalties.contains(penaltyKey(m.id, week));
 
-  /// Une pénalité s'applique si la cotisation n'est pas soldée à la date
-  /// limite (échéance + délai), sauf si l'administrateur l'a annulée.
   bool isLate(Member m, int week, DateTime now) {
     if (!owes(m, week)) return false;
     final dl = deadline(week);
@@ -340,35 +462,77 @@ class Tontine {
     if (!owes(m, week)) return WeekStatus.nonConcerne;
     final c = completedAt(m, week);
     if (c != null) {
-      return c.isAfter(deadline(week)) ? WeekStatus.payeEnRetard : WeekStatus.paye;
+      return c.isAfter(deadline(week))
+          ? WeekStatus.payeEnRetard
+          : WeekStatus.paye;
     }
     if (now.isAfter(deadline(week))) return WeekStatus.enRetard;
     if (paidFor(m, week) > 0) return WeekStatus.partiel;
     return WeekStatus.aPayer;
   }
 
+  // ---------- Remises ----------
+
+  List<Payment> remisesOf(Slot s) => payments
+      .where((p) => p.kind == PaymentKind.remise && p.slotId == s.id)
+      .toList();
+
+  int shareAmount(Cycle c, SlotShare sh) => (pot(c) * sh.fraction).round();
+
+  Payment? remiseOf(Slot s, SlotShare sh) {
+    for (final p in remisesOf(s)) {
+      if (p.memberId == sh.memberId) return p;
+    }
+    return null;
+  }
+
+  /// Tour verrouillé (grisé) : une remise y a été faite.
+  bool isSlotLocked(Slot s) => remisesOf(s).isNotEmpty;
+
+  bool isSlotDone(Slot s) => s.shares.every((sh) => remiseOf(s, sh) != null);
+
+  bool isCycleComplete(Cycle c) =>
+      c.slots.isNotEmpty && c.slots.every(isSlotDone);
+
+  /// Le membre a-t-il déjà ramassé (au moins une fois) dans ce cycle ?
+  bool hasTaken(Member m, Cycle c) => c.slots.any((s) =>
+      s.shares.any((sh) => sh.memberId == m.id && remiseOf(s, sh) != null));
+
+  /// Tours à venir du membre dans le cycle (non encore remis).
+  List<int> upcomingWeeksOf(Member m, Cycle c) => [
+        for (var i = 0; i < c.slots.length; i++)
+          if (c.slots[i].shares.any((sh) =>
+              sh.memberId == m.id && remiseOf(c.slots[i], sh) == null))
+            c.startWeek + i,
+      ];
+
   // ---------- Soldes ----------
 
   MemberSummary summary(Member m, DateTime now) {
-    int sumKind(PaymentKind k) =>
-        paymentsOf(m.id, kind: k).fold(0, (s, p) => s + p.amount);
+    int sumKind(PaymentKind k) => payments
+        .where((p) => p.memberId == m.id && p.kind == k)
+        .fold(0, (s, p) => s + p.amount);
 
     final adhesionPaid = sumKind(PaymentKind.adhesion);
     final cw = currentWeek(now);
     var cotisationDue = 0;
     var incurred = 0;
     var late = 0;
-    for (var w = m.joinWeek; w <= cw; w++) {
-      if (!owes(m, w)) continue;
-      cotisationDue += remainingFor(m, w);
-      if (isLate(m, w, now)) late++;
-      if (penaltyApplies(m, w, now)) incurred += penaltyAmount(w);
+    for (final c in cycles) {
+      if ((c.parts[m.id] ?? 0) <= 0) continue;
+      final last = c.endWeek - 1 < cw ? c.endWeek - 1 : cw;
+      for (var w = c.startWeek; w <= last; w++) {
+        cotisationDue += remainingFor(m, w);
+        if (isLate(m, w, now)) late++;
+        if (penaltyApplies(m, w, now)) incurred += c.penaltyAmount;
+      }
     }
     return MemberSummary(
       cotisationsPaid: sumKind(PaymentKind.cotisation),
-      retraits: sumKind(PaymentKind.retrait),
+      received: sumKind(PaymentKind.remise),
       adhesionPaid: adhesionPaid,
-      adhesionDue: m.membershipFee > adhesionPaid ? m.membershipFee - adhesionPaid : 0,
+      adhesionDue:
+          m.membershipFee > adhesionPaid ? m.membershipFee - adhesionPaid : 0,
       cotisationDue: cotisationDue,
       penaltiesIncurred: incurred,
       penaltiesPaid: sumKind(PaymentKind.penalite),
@@ -378,19 +542,17 @@ class Tontine {
 
   // ---------- Rapport d'activités ----------
 
-  /// Rapport entre deux dates (incluses, à la journée).
   Report report(DateTime from, DateTime to, DateTime now) {
     final start = DateTime(from.year, from.month, from.day);
     final end = DateTime(to.year, to.month, to.day + 1); // exclusif
     bool inPeriod(DateTime d) => !d.isBefore(start) && d.isBefore(end);
-    // Pour les pénalités et soldes, on se place à la fin de la période
-    // (sans dépasser aujourd'hui).
     final at = end.isAfter(now) ? now : end;
 
     final cw = currentWeek(at);
     final weeks = <int>[
-      for (var w = 0; w <= cw; w++)
-        if (inPeriod(dueDate(w))) w,
+      for (final c in cycles)
+        for (var w = c.startWeek; w < c.endWeek && w <= cw; w++)
+          if (inPeriod(dueDate(w))) w,
     ];
 
     int sumKind(PaymentKind k, [String? memberId]) => payments
@@ -400,18 +562,18 @@ class Tontine {
             (memberId == null || p.memberId == memberId))
         .fold(0, (s, p) => s + p.amount);
 
-    var expected = 0;
-    var lateCount = 0;
-    for (final w in weeks) {
-      for (final m in membersOwing(w)) {
-        expected += weeklyAmount(w);
-        if (isLate(m, w, at)) lateCount++;
-      }
-    }
-
     int totalUntil(PaymentKind k) => payments
         .where((p) => p.kind == k && p.date.isBefore(end))
         .fold(0, (s, p) => s + p.amount);
+
+    var expected = 0;
+    var lateCount = 0;
+    for (final w in weeks) {
+      expected += expectedFor(w);
+      for (final m in membersOwing(w)) {
+        if (isLate(m, w, at)) lateCount++;
+      }
+    }
 
     final rows = <MemberReportRow>[];
     for (final m in members) {
@@ -424,24 +586,19 @@ class Tontine {
         if (isLate(m, w, at)) late++;
         if (penaltyApplies(m, w, at)) incurred += penaltyAmount(w);
       }
-      final s = summary(m, now);
       rows.add(MemberReportRow(
         member: m,
+        parts: cycle.parts[m.id] ?? m.parts,
         cotisations: sumKind(PaymentKind.cotisation, m.id),
+        received: sumKind(PaymentKind.remise, m.id),
         penaltiesIncurred: incurred,
-        penaltiesPaid: sumKind(PaymentKind.penalite, m.id),
         lateWeeks: late,
-        epargne: payments
-            .where((p) => p.memberId == m.id && p.date.isBefore(end))
-            .fold(0, (t, p) => switch (p.kind) {
-                  PaymentKind.cotisation => t + p.amount,
-                  PaymentKind.retrait => t - p.amount,
-                  _ => t,
-                }),
-        resteDu: s.totalDue,
+        hasTaken: hasTaken(m, cycle),
+        resteDu: summary(m, now).totalDue,
       ));
     }
-    rows.sort((a, b) => a.member.name.toLowerCase().compareTo(b.member.name.toLowerCase()));
+    rows.sort((a, b) =>
+        a.member.name.toLowerCase().compareTo(b.member.name.toLowerCase()));
 
     return Report(
       from: start,
@@ -450,13 +607,13 @@ class Tontine {
       adhesions: sumKind(PaymentKind.adhesion),
       cotisations: sumKind(PaymentKind.cotisation),
       penalites: sumKind(PaymentKind.penalite),
-      retraits: sumKind(PaymentKind.retrait),
+      remises: sumKind(PaymentKind.remise),
       expectedCotisations: expected,
       lateCount: lateCount,
-      totalEpargne:
-          totalUntil(PaymentKind.cotisation) - totalUntil(PaymentKind.retrait),
-      caisseCommune:
+      caisseAdmin:
           totalUntil(PaymentKind.adhesion) + totalUntil(PaymentKind.penalite),
+      cagnotteEnAttente:
+          totalUntil(PaymentKind.cotisation) - totalUntil(PaymentKind.remise),
       rows: rows,
     );
   }

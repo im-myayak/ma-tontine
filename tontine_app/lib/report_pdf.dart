@@ -1,4 +1,5 @@
 // Rapport d'activités : version PDF et version texte (WhatsApp / SMS).
+// Police PDF standard : uniquement des caractères Latin-1 (pas de « — »).
 
 import 'dart:typed_data';
 
@@ -12,6 +13,9 @@ import 'tontine.dart';
 String periodLabel(Report r) => r.from == r.to
     ? 'le ${f.date(r.from)}'
     : 'du ${f.date(r.from)} au ${f.date(r.to)}';
+
+String _parts(double p) =>
+    p == p.roundToDouble() ? '${p.toInt()}' : p.toString().replaceAll('.', ',');
 
 Future<Uint8List> buildReportPdf(Report r, TontineSettings s) async {
   final name = '${s.name} (${s.code})';
@@ -28,61 +32,54 @@ Future<Uint8List> buildReportPdf(Report r, TontineSettings s) async {
         ]),
       );
 
+  pw.Widget title(String text) => pw.Padding(
+        padding: const pw.EdgeInsets.only(top: 14, bottom: 6),
+        child: pw.Text(text,
+            style: pw.TextStyle(fontSize: 14, fontWeight: pw.FontWeight.bold)),
+      );
+
   doc.addPage(pw.MultiPage(
     pageFormat: PdfPageFormat.a4,
     margin: const pw.EdgeInsets.all(32),
     build: (context) => [
-      // Police PDF standard : uniquement des caractères Latin-1 (pas de « — »).
       pw.Text("Rapport d'activités - $name",
           style: pw.TextStyle(fontSize: 18, fontWeight: pw.FontWeight.bold)),
       pw.SizedBox(height: 4),
-      pw.Text('Période : ${periodLabel(r)}'
-          '${r.weeks.isEmpty ? '' : ' (échéances ${r.weeks.first + 1} à ${r.weeks.last + 1})'}'),
+      pw.Text('Période : ${periodLabel(r)}'),
       pw.Text('Édité le ${f.dateTime(DateTime.now())}',
           style: const pw.TextStyle(color: PdfColors.grey700)),
-      pw.SizedBox(height: 16),
-      pw.Text('Encaissements de la période',
-          style: pw.TextStyle(fontSize: 14, fontWeight: pw.FontWeight.bold)),
-      pw.SizedBox(height: 6),
-      line('Cotisations', m(r.cotisations)),
-      line('Adhésions', m(r.adhesions)),
+      title('Mouvements de la période'),
+      line('Cotisations collectées', m(r.cotisations)),
+      line('Cotisations attendues', m(r.expectedCotisations)),
+      line('Cagnottes remises', m(r.remises)),
+      line('Adhésions (frais d\'organisation)', m(r.adhesions)),
       line('Pénalités', m(r.penalites)),
-      line('Total encaissé', m(r.encaisse), bold: true),
-      line("Retraits d'épargne", m(r.retraits)),
-      pw.SizedBox(height: 8),
-      line('Cotisations attendues (échéances de la période)',
-          m(r.expectedCotisations)),
       line('Paiements en retard', '${r.lateCount}'),
-      pw.SizedBox(height: 12),
-      pw.Text('Situation à la fin de la période',
-          style: pw.TextStyle(fontSize: 14, fontWeight: pw.FontWeight.bold)),
-      pw.SizedBox(height: 6),
-      line('Épargne totale des membres', m(r.totalEpargne)),
-      line('Caisse commune (adhésions + pénalités)', m(r.caisseCommune)),
-      line('Solde total de la tontine', m(r.soldeCaisse), bold: true),
-      pw.SizedBox(height: 16),
-      pw.Text('Détail par membre',
-          style: pw.TextStyle(fontSize: 14, fontWeight: pw.FontWeight.bold)),
-      pw.SizedBox(height: 6),
+      title('Situation à la fin de la période'),
+      line('Caisse administrateur (adhésions + pénalités)', m(r.caisseAdmin),
+          bold: true),
+      line('Cagnotte collectée pas encore remise', m(r.cagnotteEnAttente),
+          bold: true),
+      title('Détail par membre'),
       pw.TableHelper.fromTextArray(
         headers: [
           'Membre',
-          'Cotisations',
+          'Mains',
+          'Cotisé',
+          'Reçu',
+          'A ramassé',
           'Retards',
-          'Pénalités',
-          'Pén. payées',
-          'Épargne',
           'Reste dû',
         ],
         data: [
           for (final row in r.rows)
             [
               row.member.name,
+              _parts(row.parts),
               f.money(row.cotisations, ''),
+              f.money(row.received, ''),
+              row.hasTaken ? 'oui' : 'non',
               '${row.lateWeeks}',
-              f.money(row.penaltiesIncurred, ''),
-              f.money(row.penaltiesPaid, ''),
-              f.money(row.epargne, ''),
               f.money(row.resteDu, ''),
             ],
         ],
@@ -103,27 +100,25 @@ Future<Uint8List> buildReportPdf(Report r, TontineSettings s) async {
 }
 
 String buildReportText(Report r, TontineSettings s) {
-  final name = '${s.name} (${s.code})';
   final cur = s.currency;
   String m(int v) => f.money(v, cur);
   final b = StringBuffer()
-    ..writeln("*Rapport d'activités — $name*")
+    ..writeln("*Rapport d'activités — ${s.name} (${s.code})*")
     ..writeln('Période : ${periodLabel(r)}')
     ..writeln()
-    ..writeln('Cotisations : ${m(r.cotisations)}')
+    ..writeln('Cotisations collectées : ${m(r.cotisations)}')
+    ..writeln('Cagnottes remises : ${m(r.remises)}')
     ..writeln('Adhésions : ${m(r.adhesions)}')
     ..writeln('Pénalités : ${m(r.penalites)}')
-    ..writeln('Total encaissé : ${m(r.encaisse)}')
-    ..writeln("Retraits d'épargne : ${m(r.retraits)}")
     ..writeln('Paiements en retard : ${r.lateCount}')
     ..writeln()
-    ..writeln('Épargne totale : ${m(r.totalEpargne)}')
-    ..writeln('Caisse commune : ${m(r.caisseCommune)}')
-    ..writeln('Solde total : ${m(r.soldeCaisse)}')
+    ..writeln('Caisse administrateur : ${m(r.caisseAdmin)}')
+    ..writeln('Cagnotte à remettre : ${m(r.cagnotteEnAttente)}')
     ..writeln()
-    ..writeln('*Par membre* (épargne / reste dû)');
+    ..writeln('*Par membre* (reçu / reste dû)');
   for (final row in r.rows) {
-    b.writeln('- ${row.member.name} : ${m(row.epargne)} / ${m(row.resteDu)}');
+    b.writeln('- ${row.member.name}${row.hasTaken ? ' ✓' : ''} : '
+        '${m(row.received)} / ${m(row.resteDu)}');
   }
   return b.toString();
 }

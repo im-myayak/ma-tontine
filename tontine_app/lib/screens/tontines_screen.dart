@@ -19,7 +19,6 @@ class TontinesScreen extends StatelessWidget {
   @override
   Widget build(BuildContext context) {
     final store = StoreScope.of(context);
-    final now = store.now();
     final list = [...store.tontines]
       ..sort((a, b) => a.settings.name
           .toLowerCase()
@@ -83,15 +82,8 @@ class TontinesScreen extends StatelessWidget {
                 for (final t in list)
                   Builder(builder: (context) {
                     final s = t.settings;
-                    final cw = t.currentWeek(now);
-                    final week = cw < 0 ? 0 : cw;
-                    final epargne = t.payments.fold(
-                        0,
-                        (sum, p) => switch (p.kind) {
-                              PaymentKind.cotisation => sum + p.amount,
-                              PaymentKind.retrait => sum - p.amount,
-                              _ => sum,
-                            });
+                    final c = t.cycle;
+                    final done = c.slots.where(t.isSlotDone).length;
                     final isOpen = store.current?.id == t.id;
                     return Card(
                       shape: isOpen
@@ -125,14 +117,16 @@ class TontinesScreen extends StatelessWidget {
                               const SizedBox(height: 6),
                               Text(
                                 '${s.frequency.label} · '
-                                '${f.money(t.weeklyAmount(week), s.currency)} ${s.frequency.per}',
+                                '${f.money(s.amount, s.currency)} par main',
                                 style: const TextStyle(
                                     color: AppColors.textMuted),
                               ),
                               const SizedBox(height: 2),
                               Text(
-                                '${t.activeMembers(now).length}/${s.maxMembers} membres · '
-                                'épargne ${f.money(epargne, s.currency)}',
+                                t.closed
+                                    ? 'Clôturée · ${t.cycles.length} cycle(s)'
+                                    : '${c.parts.length} membres · cycle ${c.number} · '
+                                        '$done/${c.slots.length} tours remis',
                                 style: const TextStyle(
                                     color: AppColors.textMuted),
                               ),
